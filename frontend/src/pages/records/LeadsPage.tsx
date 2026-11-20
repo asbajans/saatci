@@ -12,6 +12,7 @@ import {
   dateOnly,
   dateTime,
   fromLocalInput,
+  snapToQuarter,
   splitFullName,
   statusTone,
   toLocalInput,
@@ -22,7 +23,7 @@ const emptyConvert = { tc: '', birthDate: '', gender: '', email: '' };
 const emptyAppointment = {
   type: 'MEETING',
   userId: '',
-  dateTime: toLocalInput(new Date(Date.now() + 86400000)),
+  dateTime: snapToQuarter(toLocalInput(new Date(Date.now() + 86400000))),
   notes: '',
 };
 
@@ -626,11 +627,12 @@ export const LeadsPage: React.FC = () => {
             </Select>
           </Field>
         </div>
-        <Field label="Tarih ve Saat *">
+        <Field label="Tarih ve Saat *" hint="Saatler 15 dakikalık slotlara göre seçilir.">
           <Input
             type="datetime-local"
+            step={900}
             value={apptForm.dateTime}
-            onChange={(e) => setApptForm({ ...apptForm, dateTime: e.target.value })}
+            onChange={(e) => setApptForm({ ...apptForm, dateTime: snapToQuarter(e.target.value) })}
           />
         </Field>
         <Field label="Not">

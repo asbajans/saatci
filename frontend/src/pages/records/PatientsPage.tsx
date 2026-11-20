@@ -17,6 +17,8 @@ import {
   dateTime,
   fromLocalInput,
   money,
+  snapToQuarter,
+  snapTimeToQuarter,
   statusTone,
   toLocalInput,
 } from '../../lib/format';
@@ -55,7 +57,7 @@ const emptyMedical = {
 const emptyAppointment = () => ({
   type: 'EXAMINATION',
   userId: '',
-  dateTime: toLocalInput(new Date(Date.now() + 86400000)),
+  dateTime: snapToQuarter(toLocalInput(new Date(Date.now() + 86400000))),
   endTime: '',
   notes: '',
 });
@@ -846,18 +848,24 @@ export const PatientsPage: React.FC = () => {
               ))}
             </Select>
           </Field>
-          <Field label="Tarih ve Saat *">
+          <Field label="Tarih ve Saat *" hint="Saatler 15 dakikalık slotlara göre seçilir.">
             <Input
               type="datetime-local"
+              step={900}
               value={newApptForm.dateTime}
-              onChange={(e) => setNewApptForm({ ...newApptForm, dateTime: e.target.value })}
+              onChange={(e) =>
+                setNewApptForm({ ...newApptForm, dateTime: snapToQuarter(e.target.value) })
+              }
             />
           </Field>
           <Field label="Bitiş Saati" hint="Boş bırakılırsa randevu 30 dk kabul edilir.">
             <Input
               type="time"
+              step={900}
               value={newApptForm.endTime}
-              onChange={(e) => setNewApptForm({ ...newApptForm, endTime: e.target.value })}
+              onChange={(e) =>
+                setNewApptForm({ ...newApptForm, endTime: snapTimeToQuarter(e.target.value) })
+              }
             />
           </Field>
         </div>

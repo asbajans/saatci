@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { Badge, Button, Card, Empty, Field, Input, Modal, PageHeader, Select, Table } from '../../components/ui';
-import { ROLE_LABEL, dateTime, fromLocalInput, money, toLocalInput } from '../../lib/format';
+import { ROLE_LABEL, dateTime, fromLocalInput, money, snapTimeToQuarter, toLocalInput } from '../../lib/format';
 import { TariffsTab } from './TariffsTab';
 import { BackupsTab } from './BackupsTab';
 import { AuditLogsTab } from './AuditLogsTab';
@@ -796,16 +796,38 @@ const CalendarTab: React.FC = () => {
         </Field>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <Field label="Başlangıç">
-            <Input type="time" value={whStart} onChange={(e) => setWhStart(e.target.value)} />
+            <Input
+              type="time"
+              step={900}
+              value={whStart}
+              onChange={(e) => setWhStart(snapTimeToQuarter(e.target.value))}
+            />
           </Field>
           <Field label="Bitiş">
-            <Input type="time" value={whEnd} onChange={(e) => setWhEnd(e.target.value)} />
+            <Input
+              type="time"
+              step={900}
+              value={whEnd}
+              onChange={(e) => setWhEnd(snapTimeToQuarter(e.target.value))}
+            />
           </Field>
           <Field label="Öğle Başlangıç">
-            <Input type="time" value={lunchStart} onChange={(e) => setLunchStart(e.target.value)} disabled={!useLunch} />
+            <Input
+              type="time"
+              step={900}
+              value={lunchStart}
+              onChange={(e) => setLunchStart(snapTimeToQuarter(e.target.value))}
+              disabled={!useLunch}
+            />
           </Field>
           <Field label="Öğle Bitiş">
-            <Input type="time" value={lunchEnd} onChange={(e) => setLunchEnd(e.target.value)} disabled={!useLunch} />
+            <Input
+              type="time"
+              step={900}
+              value={lunchEnd}
+              onChange={(e) => setLunchEnd(snapTimeToQuarter(e.target.value))}
+              disabled={!useLunch}
+            />
           </Field>
         </div>
         <label className="flex items-center gap-2 text-sm text-slate-600">
@@ -824,10 +846,20 @@ const CalendarTab: React.FC = () => {
             <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
           <Field label="Başlangıç">
-            <Input type="time" value={block.startTime} onChange={(e) => setBlock({ ...block, startTime: e.target.value })} />
+            <Input
+              type="time"
+              step={900}
+              value={block.startTime}
+              onChange={(e) => setBlock({ ...block, startTime: snapTimeToQuarter(e.target.value) })}
+            />
           </Field>
           <Field label="Bitiş">
-            <Input type="time" value={block.endTime} onChange={(e) => setBlock({ ...block, endTime: e.target.value })} />
+            <Input
+              type="time"
+              step={900}
+              value={block.endTime}
+              onChange={(e) => setBlock({ ...block, endTime: snapTimeToQuarter(e.target.value) })}
+            />
           </Field>
           <Field label="Durum">
             <Select value={block.status} onChange={(e) => setBlock({ ...block, status: e.target.value })}>
