@@ -125,6 +125,32 @@ enum TrackingStatus {
   SKIPPED
 }
 
+enum MessagingChannelType {
+  WHATSAPP
+  MESSENGER
+  INSTAGRAM
+}
+
+enum ConversationStatus {
+  OPEN
+  PENDING
+  CLOSED
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageStatus {
+  RECEIVED
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
 model User {
     id        String    @id @default(uuid())
     name      String
@@ -158,6 +184,8 @@ model User {
     toothFindings       ToothFinding[]    @relation("ToothFindingUpdater")
     auditLogs           AuditLog[]
     backups             Backup[]
+    assignedConversations Conversation[]   @relation("ConversationAssignee")
+    sentMessages        Message[]          @relation("MessageSender")
 }
 
 model DentistProfile {
@@ -237,6 +265,8 @@ model Patient {
   prescriptions  Prescription[]
   clinicalNotes  ClinicalNote[]
   toothFindings  ToothFinding[]
+  contacts       Contact[]
+  conversations  Conversation[]
 
   @@index([tariffId])
   @@index([dentistId])
@@ -387,6 +417,8 @@ model Lead {
   statusHistory  LeadStatusHistory[]
   notes          LeadNote[]
   conversionEvents ConversionEvent[]
+  contacts       Contact[]
+  conversations  Conversation[]
 
   @@index([status])
   @@index([source])
@@ -433,6 +465,7 @@ model Campaign {
   websiteForms    WebsiteForm[]
   statusHistory   LeadStatusHistory[]
   conversionEvents ConversionEvent[]
+  messagingChannels MessagingChannel[]
 
   @@index([channel])
   @@index([platform])
@@ -515,6 +548,7 @@ model Integration {
   updatedAt   DateTime        @updatedAt
 
   deliveries  IntegrationDelivery[]
+  messagingChannels MessagingChannel[]
 
   @@unique([type, name])
   @@index([type])
@@ -1070,4 +1104,119 @@ model Backup {
 
   @@index([createdAt])
   @@index([status])
+}
+
+model MessagingChannel {
+  id                String               @id @default(uuid()) @db.Uuid
+  type              MessagingChannelType
+  name              String
+  externalId        String
+  phoneNumber       String?
+  integrationId     String?              @db.Uuid
+  integration       Integration?         @relation(fields: [integrationId], references: [id], onDelete: SetNull)
+  defaultCampaignId String?              @db.Uuid
+  defaultCampaign   Campaign?            @relation(fields: [defaultCampaignId], references: [id], onDelete: SetNull)
+  autoCreateLead    Boolean              @default(true)
+  isActive          Boolean              @default(true)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  conversations     Conversation[]
+
+  @@unique([type, externalId])
+  @@index([integrationId])
+  @@index([defaultCampaignId])
+  @@index([isActive])
+}
+
+model Contact {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  phone     String?
+  email     String?
+  notes     String?
+  leadId    String?  @db.Uuid
+  lead      Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  patientId String?  @db.Uuid
+  patient   Patient? @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  identities    ContactIdentity[]
+  conversations Conversation[]
+
+  @@index([phone])
+  @@index([leadId])
+  @@index([patientId])
+  @@index([createdAt])
+}
+
+model ContactIdentity {
+  id             String               @id @default(uuid()) @db.Uuid
+  contactId      String               @db.Uuid
+  contact        Contact              @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  channelType    MessagingChannelType
+  externalUserId String
+  profileName    String?
+  username       String?
+  avatarUrl      String?
+  createdAt      DateTime             @default(now())
+  lastSeenAt     DateTime             @default(now())
+
+  @@unique([channelType, externalUserId])
+  @@index([contactId])
+}
+
+model Conversation {
+  id                 String             @id @default(uuid()) @db.Uuid
+  channelId          String             @db.Uuid
+  channel            MessagingChannel   @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  contactId          String             @db.Uuid
+  contact            Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  externalThreadId   String
+  status             ConversationStatus @default(OPEN)
+  assignedToId       String?            @db.Uuid
+  assignedTo         User?              @relation("ConversationAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  leadId             String?            @db.Uuid
+  lead               Lead?              @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  patientId          String?            @db.Uuid
+  patient            Patient?           @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  lastMessageAt      DateTime?
+  lastMessagePreview String?
+  unreadCount        Int                @default(0)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  messages Message[]
+
+  @@unique([channelId, externalThreadId])
+  @@index([status])
+  @@index([lastMessageAt])
+  @@index([contactId])
+  @@index([leadId])
+  @@index([patientId])
+  @@index([assignedToId])
+}
+
+model Message {
+  id             String             @id @default(uuid()) @db.Uuid
+  conversationId String             @db.Uuid
+  conversation   Conversation       @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  externalId     String?            @unique
+  direction      MessageDirection
+  channelType    MessagingChannelType
+  kind           String             @default("TEXT")
+  body           String?
+  mediaUrl       String?
+  status         MessageStatus      @default(RECEIVED)
+  error          String?
+  sentById       String?            @db.Uuid
+  sentBy         User?              @relation("MessageSender", fields: [sentById], references: [id], onDelete: SetNull)
+  sentAt         DateTime           @default(now())
+  createdAt      DateTime           @default(now())
+  rawPayload     Json?
+
+  @@index([conversationId, sentAt])
+  @@index([status])
+  @@index([sentAt])
 }

@@ -78,6 +78,7 @@ Bu üç değişken doluysa ve veritabanında kullanıcı yoksa ilk açılışta 
 - `META_APP_ID`, `META_APP_SECRET`, `META_VERIFY_TOKEN`, `META_PAGE_ACCESS_TOKEN`.
 - `META_GRAPH_API_VERSION` (varsayılan `v26.0`), `META_PAGE_ID`, `META_AD_ACCOUNT_ID`, `META_SYNC_INTERVAL_MINUTES`.
 - OAuth otomatik kurulumu için `META_OAUTH_REDIRECT_URI` ve gerekirse `META_OAUTH_SCOPES`.
+- `MESSAGING_MODULE_ENABLED`: WhatsApp / Messenger / Instagram ortak gelen kutusu modülünü açar (`true`/`1`/`yes`/`on`). Varsayılan `false`.
 
 Entegrasyon gizli alanları (access token, API secret vb.) veritabanında AES-256-GCM ile şifrelenir ve API yanıtlarında maskelenir.
 
@@ -101,14 +102,20 @@ Yönetici panelinde **Entegrasyon & Kampanya** ekranını açın.
 - Arka plan senkronizasyonu `META_SYNC_INTERVAL_MINUTES` (varsayılan 5 dk) ile kaçırılan lead'leri tamamlar.
 - Eski/özel `https://saatci.asb.web.tr/api/webhooks/meta/leadads` adresi de desteklenir.
 
-### Messenger, Instagram DM ve WhatsApp
+### Messenger, Instagram DM ve WhatsApp (Ortak Gelen Kutusu)
 
+- Modülü açmak için `MESSAGING_MODULE_ENABLED=true` ayarlayın. Kapalıyken webhook mesajları yalnızca Gelen Olaylar sekmesine `IGNORED` olarak düşer.
 - Webhook adresleri:
   - `https://saatci.asb.web.tr/api/webhooks/meta/messenger`
   - `https://saatci.asb.web.tr/api/webhooks/meta/instagram`
   - `https://saatci.asb.web.tr/api/webhooks/whatsapp`
-- Mesaj metninde telefon numarası bulunursa lead oluşturulur; bulunamazsa olay yalnızca Gelen Olaylar sekmesine kaydedilir.
-- WhatsApp için Phone Number ID, WABA ID ve Access Token gerekir.
+- WhatsApp için Phone Number ID, WABA ID ve Access Token; Messenger için Sayfa ID ve Page Access Token; Instagram için Hesap ID ve Access Token gerekir.
+- Gelen mesajlar **Mesajlar** ekranında tek gelen kutusunda toplanır: kanal, kişi, okunmamış sayısı ve durum (Açık/Beklemede/Kapalı) ile birlikte.
+- Kanallar, panelin **Mesajlar > Kanallar** bölümünden veya entegrasyonlardan otomatik senkronize edilir.
+- İlk mesajda kişi ve (kanal ayarında açıksa) `inbox:{kanal}:{gönderen}` harici kimliğiyle otomatik lead oluşturulur; telefonda eşleşen hasta kaydı varsa bağlanır.
+- Kişi adı sohbet içinden düzenlenebilir, kişi tek tıkla hastaya dönüştürülebilir.
+- Hızlı aksiyonlar: randevu oluşturma, tek kalemli teklif/tedavi planı, Meta/Google dönüşüm olayı gönderme.
+- Meta 24 saat kuralı: Son müşteri mesajından sonra 24 saat içinde serbest metin gönderilebilir; şablon mesaj desteklenmez.
 
 ### Google Ads
 

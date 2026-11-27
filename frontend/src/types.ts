@@ -242,3 +242,118 @@ export type TariffItem = {
   vatRate: number;
   isActive: boolean;
 };
+
+export type MessagingChannelType = 'WHATSAPP' | 'MESSENGER' | 'INSTAGRAM';
+export type ConversationStatus = 'OPEN' | 'PENDING' | 'CLOSED';
+export type MessageStatus = 'RECEIVED' | 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
+export type MessageDirection = 'INBOUND' | 'OUTBOUND';
+
+export type ContactIdentity = {
+  id: string;
+  contactId: string;
+  channelType: MessagingChannelType;
+  externalUserId: string;
+  profileName?: string | null;
+  username?: string | null;
+  avatarUrl?: string | null;
+  lastSeenAt?: string | null;
+};
+
+export type Contact = {
+  id: string;
+  name: string;
+  phone?: string | null;
+  email?: string | null;
+  notes?: string | null;
+  leadId?: string | null;
+  patientId?: string | null;
+  identities?: ContactIdentity[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type MessagingChannel = {
+  id: string;
+  type: MessagingChannelType;
+  name: string;
+  externalId: string;
+  phoneNumber?: string | null;
+  integrationId?: string | null;
+  defaultCampaignId?: string | null;
+  autoCreateLead: boolean;
+  isActive: boolean;
+  integration?: { id: string; name: string; type: string; isActive?: boolean } | null;
+  defaultCampaign?: { id: string; name: string } | null;
+  _count?: { conversations: number };
+  createdAt?: string;
+};
+
+export type Conversation = {
+  id: string;
+  channelId: string;
+  channel: Pick<MessagingChannel, 'id' | 'type' | 'name' | 'externalId' | 'phoneNumber' | 'isActive' | 'autoCreateLead'>;
+  contactId: string;
+  contact: Contact;
+  externalThreadId: string;
+  status: ConversationStatus;
+  assignedToId?: string | null;
+  assignedTo?: { id: string; name: string; role: UserRole } | null;
+  leadId?: string | null;
+  lead?: {
+    id: string;
+    name: string;
+    phone?: string | null;
+    source?: string | null;
+    status: LeadStatus;
+    campaignId?: string | null;
+  } | null;
+  patientId?: string | null;
+  patient?: Pick<Patient, 'id' | 'hastaNo' | 'name' | 'surname' | 'phone' | 'tc'> | null;
+  lastMessageAt?: string | null;
+  lastMessagePreview?: string | null;
+  unreadCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ChatMessage = {
+  id: string;
+  conversationId: string;
+  externalId?: string | null;
+  direction: MessageDirection;
+  channelType: MessagingChannelType;
+  kind: string;
+  body?: string | null;
+  mediaUrl?: string | null;
+  status: MessageStatus;
+  error?: string | null;
+  sentById?: string | null;
+  sentAt: string;
+  createdAt: string;
+};
+
+export type MessagingContext = {
+  conversation: {
+    id: string;
+    status: ConversationStatus;
+    unreadCount: number;
+    lastMessageAt?: string | null;
+    lastMessagePreview?: string | null;
+    externalThreadId: string;
+    channel: MessagingChannel;
+    assignedTo?: { id: string; name: string; role: UserRole } | null;
+  };
+  contact: Contact;
+  lead: (Lead & {
+    appointments?: Appointment[];
+    visits?: Visit[];
+    notes?: { id: string; content: string; createdAt: string; createdBy?: { id: string; name: string } | null }[];
+    statusHistory?: { id: string; fromStatus?: string | null; toStatus: string; note?: string | null; createdAt: string }[];
+  }) | null;
+  patient: (Patient & {
+    appointments?: Appointment[];
+    visits?: Visit[];
+    treatmentPlans?: TreatmentPlan[];
+    medicalRecord?: { allergies?: string | null; chronicDiseases?: string | null; medications?: string | null; notes?: string | null } | null;
+  }) | null;
+};

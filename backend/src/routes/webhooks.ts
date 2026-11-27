@@ -14,6 +14,7 @@ import {
   summarizeFieldKeys,
   type LeadFieldMappings,
 } from '../lib/leadFields';
+import { ingestMessage, isMessagingEnabled, markConversationRead, updateMessageStatuses } from '../lib/messaging';
 
 const router = Router();
 
@@ -291,77 +292,176 @@ async function processLeadAds(body: any) {
   }
 }
 
+function messagingContent(message: any) {
+  const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+  const firstAttachment = attachments[0];
+  const kind = String(firstAttachment?.type || 'TEXT').toUpperCase();
+  const text = String(message?.text || '').trim();
+  const mediaUrl = firstAttachment?.payload?.url ? String(firstAttachment.payload.url) : null;
+  return {
+    body: text || (attachments.length > 0 ? `[${kind}]` : ''),
+    kind: text ? 'TEXT' : kind,
+    mediaUrl,
+  };
+}
+
+function whatsappContent(message: any) {
+  const type = String(message?.type || 'text');
+  const payload = message?.[type] || {};
+  const media = payload?.id ? payload : null;
+  if (type === 'text') return { body: String(payload.body || ''), kind: 'TEXT', mediaUrl: null };
+  if (type === 'image') return { body: String(payload.caption || '[Görsel]'), kind: 'IMAGE', mediaUrl: null };
+  if (type === 'video') return { body: String(payload.caption || '[Video]'), kind: 'VIDEO', mediaUrl: null };
+  if (type === 'audio') return { body: '[Sesli mesaj]', kind: 'AUDIO', mediaUrl: null };
+  if (type === 'document')
+    return {
+      body: String(payload.caption || payload.filename ? `[Dosya] ${payload.filename || ''}` : '[Dosya]'),
+      kind: 'DOCUMENT',
+      mediaUrl: null,
+    };
+  if (type === 'sticker') return { body: '[Çıkartma]', kind: 'STICKER', mediaUrl: null };
+  if (type === 'location')
+    return {
+      body: `[Konum] ${payload.latitude || ''},${payload.longitude || ''}`,
+      kind: 'LOCATION',
+      mediaUrl: null,
+    };
+  if (type === 'button') return { body: String(payload.text || '[Buton]'), kind: 'BUTTON', mediaUrl: null };
+  if (type === 'interactive')
+    return {
+      body: String(payload.button_reply?.title || payload.list_reply?.title || '[Etkileşim]'),
+      kind: 'INTERACTIVE',
+      mediaUrl: null,
+    };
+  if (type === 'reaction') return { body: `[Tepki] ${payload.emoji || ''}`.trim(), kind: 'REACTION', mediaUrl: null };
+  return { body: `[${type}]`, kind: type.toUpperCase(), mediaUrl: null };
+}
+
 async function processMessaging(body: any, type: 'META_MESSENGER' | 'INSTAGRAM_DM') {
+  if (!isMessagingEnabled()) {
+    await logInbound(type, null, body, {
+      status: 'IGNORED',
+      error: 'Mesajlaşma modülü kapalı (MESSAGING_MODULE_ENABLED)',
+    });
+    return;
+  }
+
+  const channelType = type === 'INSTAGRAM_DM' ? 'INSTAGRAM' : 'MESSENGER';
   const entries = Array.isArray(body?.entry) ? body.entry : [];
   for (const entry of entries) {
-    const pageId = String(entry?.id || '');
-    const configInfo =
-      type === 'META_MESSENGER'
-        ? await integrationConfigForPage(type, pageId)
-        : await integrationConfig(type);
+    const channelExternalId = String(entry?.id || '');
     const messaging = Array.isArray(entry?.messaging) ? entry.messaging : [];
     for (const item of messaging) {
-      if (item?.message?.is_echo) continue;
+      if (Array.isArray(item?.delivery?.mids) && item.delivery.mids.length > 0) {
+        await updateMessageStatuses({ externalIds: item.delivery.mids, status: 'DELIVERED' });
+        continue;
+      }
+      if (item?.read && item?.sender?.id) {
+        await markConversationRead({
+          channelType,
+          channelExternalId,
+          externalThreadId: String(item.sender.id),
+        });
+        continue;
+      }
       const messageId = String(item?.message?.mid || '');
       if (!messageId) continue;
-      const existing = await prisma.inboundEvent.findFirst({
-        where: { type, externalId: messageId, status: 'PROCESSED' },
-      });
-      if (existing) continue;
 
-      const text = String(item?.message?.text || '');
-      const phone = extractPhone(text);
-      const result = phone
-        ? await createInboundLead({
-            name: type === 'INSTAGRAM_DM' ? 'Instagram DM' : 'Messenger DM',
-            phone,
-            source: type === 'INSTAGRAM_DM' ? 'Instagram' : 'Facebook',
-            externalId: messageId,
-            campaignId: configInfo?.config.campaignId || null,
-            raw: item,
-          })
-        : null;
+      const isEcho = Boolean(item?.message?.is_echo);
+      const senderId = String(isEcho ? item?.recipient?.id || '' : item?.sender?.id || '');
+      if (!senderId) continue;
+
+      const content = messagingContent(item.message);
+      const result = await ingestMessage({
+        channelType,
+        channelExternalId,
+        senderId,
+        externalId: messageId,
+        direction: isEcho ? 'OUTBOUND' : 'INBOUND',
+        kind: content.kind,
+        body: content.body,
+        mediaUrl: content.mediaUrl,
+        timestamp: item?.timestamp ? new Date(Number(item.timestamp)) : new Date(),
+        rawPayload: item,
+      });
 
       await logInbound(type, messageId, body, {
-        status: result ? 'PROCESSED' : 'IGNORED',
-        error: result ? undefined : 'Mesajda telefon numarası bulunamadı; yalnızca olay kaydedildi',
-        leadId: result?.lead.id,
+        status: result ? (result.duplicate ? 'IGNORED' : 'PROCESSED') : 'IGNORED',
+        error: result
+          ? result.duplicate
+            ? 'Mükerrer mesaj'
+            : undefined
+          : 'Mesaj kaydedilemedi; kanal yapılandırması veya modül durumunu kontrol edin',
+        leadId: result?.lead?.id,
       });
     }
   }
 }
 
 async function processWhatsApp(body: any) {
+  if (!isMessagingEnabled()) {
+    await logInbound('WHATSAPP', null, body, {
+      status: 'IGNORED',
+      error: 'Mesajlaşma modülü kapalı (MESSAGING_MODULE_ENABLED)',
+    });
+    return;
+  }
+
   const entries = Array.isArray(body?.entry) ? body.entry : [];
   for (const entry of entries) {
     const changes = Array.isArray(entry?.changes) ? entry.changes : [];
     for (const change of changes) {
       const value = change?.value || {};
+      const channelExternalId = String(value?.metadata?.phone_number_id || '');
       const messages = Array.isArray(value.messages) ? value.messages : [];
       const contacts = Array.isArray(value.contacts) ? value.contacts : [];
+      const statuses = Array.isArray(value.statuses) ? value.statuses : [];
+
       for (const message of messages) {
         const messageId = String(message?.id || '');
-        if (!messageId) continue;
-        const existing = await prisma.inboundEvent.findFirst({
-          where: { type: 'WHATSAPP', externalId: messageId, status: 'PROCESSED' },
-        });
-        if (existing) continue;
+        const senderId = String(message?.from || '');
+        if (!messageId || !senderId) continue;
 
-        const phone = String(message?.from || '');
-        const contact = contacts.find((c: any) => c?.wa_id === phone);
-        const configInfo = await integrationConfig('WHATSAPP');
-        const result = await createInboundLead({
-          name: contact?.profile?.name || 'WhatsApp Lead',
-          phone,
-          source: 'WhatsApp',
+        const contact = contacts.find((c: any) => String(c?.wa_id || '') === senderId);
+        const content = whatsappContent(message);
+        const result = await ingestMessage({
+          channelType: 'WHATSAPP',
+          channelExternalId,
+          senderId,
+          senderName: contact?.profile?.name || null,
           externalId: messageId,
-          campaignId: configInfo?.config.campaignId || null,
-          raw: message,
+          direction: 'INBOUND',
+          kind: content.kind,
+          body: content.body,
+          mediaUrl: content.mediaUrl,
+          timestamp: message?.timestamp ? new Date(Number(message.timestamp) * 1000) : new Date(),
+          rawPayload: message,
         });
+
         await logInbound('WHATSAPP', messageId, body, {
-          status: result ? 'PROCESSED' : 'FAILED',
-          error: result ? undefined : 'Telefon numarası bulunamadı',
-          leadId: result?.lead.id,
+          status: result ? (result.duplicate ? 'IGNORED' : 'PROCESSED') : 'IGNORED',
+          error: result
+            ? result.duplicate
+              ? 'Mükerrer mesaj'
+              : undefined
+            : 'Mesaj kaydedilemedi; kanal yapılandırması veya modül durumunu kontrol edin',
+          leadId: result?.lead?.id,
+        });
+      }
+
+      for (const status of statuses) {
+        const map: Record<string, 'SENT' | 'DELIVERED' | 'READ' | 'FAILED'> = {
+          sent: 'SENT',
+          delivered: 'DELIVERED',
+          read: 'READ',
+          failed: 'FAILED',
+        };
+        const next = map[String(status?.status || '').toLowerCase()];
+        if (!next || !status?.id) continue;
+        await updateMessageStatuses({
+          externalIds: [String(status.id)],
+          status: next,
+          error: status?.errors?.[0]?.message || status?.errors?.[0]?.error_data?.details || null,
         });
       }
     }

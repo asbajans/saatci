@@ -1,0 +1,716 @@
+import {
+  Contact,
+  Conversation,
+  MessagingChannel,
+  MessagingChannelType,
+  Message,
+  MessageDirection,
+  MessageStatus,
+  Prisma,
+} from '@prisma/client';
+import { prisma } from './prisma';
+import { decryptConfig } from './secrets';
+import { graphRequest } from './graph';
+import { recordLeadCreated } from './tracking';
+
+export const MESSAGING_CHANNEL_LABELS: Record<MessagingChannelType, string> = {
+  WHATSAPP: 'WhatsApp',
+  MESSENGER: 'Facebook Messenger',
+  INSTAGRAM: 'Instagram',
+};
+
+export const MESSAGING_SOURCE_BY_CHANNEL: Record<MessagingChannelType, string> = {
+  WHATSAPP: 'WhatsApp',
+  MESSENGER: 'Facebook',
+  INSTAGRAM: 'Instagram',
+};
+
+export function isMessagingEnabled() {
+  const raw = String(process.env.MESSAGING_MODULE_ENABLED || '')
+    .trim()
+    .toLowerCase();
+  return ['1', 'true', 'yes', 'on'].includes(raw);
+}
+
+function channelTypeFromIntegration(type: string): MessagingChannelType | null {
+  if (type === 'WHATSAPP') return 'WHATSAPP';
+  if (type === 'META_MESSENGER') return 'MESSENGER';
+  if (type === 'INSTAGRAM_DM') return 'INSTAGRAM';
+  return null;
+}
+
+function integrationTypeFromChannel(type: MessagingChannelType) {
+  if (type === 'WHATSAPP') return 'WHATSAPP';
+  if (type === 'MESSENGER') return 'META_MESSENGER';
+  return 'INSTAGRAM_DM';
+}
+
+function configForIntegration(integration: { config: Prisma.JsonValue | null }) {
+  try {
+    return decryptConfig(integration.config);
+  } catch {
+    return {};
+  }
+}
+
+function integrationExternalId(type: MessagingChannelType, config: Record<string, any>) {
+  if (type === 'WHATSAPP') return String(config.phoneNumberId || '').trim();
+  if (type === 'MESSENGER') return String(config.pageId || '').trim();
+  return String(config.accountId || '').trim();
+}
+
+export function phoneDigits(value?: string | null) {
+  return String(value || '').replace(/\D/g, '');
+}
+
+export function lastTenDigits(value?: string | null) {
+  const digits = phoneDigits(value);
+  return digits.length >= 10 ? digits.slice(-10) : '';
+}
+
+export function normalizePhoneForCrm(value?: string | null) {
+  const digits = phoneDigits(value);
+  if (!digits) return '';
+  if (digits.startsWith('90') && digits.length >= 12) return `0${digits.slice(2)}`;
+  if (digits.startsWith('0')) return digits;
+  return digits;
+}
+
+export function messagePreview(body?: string | null, kind?: string | null) {
+  const value = String(body || '').replace(/\s+/g, ' ').trim() || `[${kind || 'MESAJ'}]`;
+  return value.length > 160 ? `${value.slice(0, 157)}...` : value;
+}
+
+export async function ensureMessagingChannel(
+  type: MessagingChannelType,
+  externalId: string
+): Promise<MessagingChannel | null> {
+  const normalizedExternalId = String(externalId || '').trim();
+  if (!normalizedExternalId) return null;
+
+  const existing = await prisma.messagingChannel.findUnique({
+    where: { type_externalId: { type, externalId: normalizedExternalId } },
+  });
+  if (existing) return existing;
+
+  const integrationType = integrationTypeFromChannel(type);
+  const integrations = await prisma.integration.findMany({
+    where: { type: integrationType as any, isActive: true },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (integrations.length === 0) return null;
+
+  let selected = null as (typeof integrations)[number] | null;
+  let selectedConfig: Record<string, any> = {};
+  for (const integration of integrations) {
+    const config = configForIntegration(integration);
+    if (integrationExternalId(type, config) === normalizedExternalId) {
+      selected = integration;
+      selectedConfig = config;
+      break;
+    }
+  }
+  if (!selected) {
+    for (const integration of integrations) {
+      const config = configForIntegration(integration);
+      if (!integrationExternalId(type, config)) {
+        selected = integration;
+        selectedConfig = config;
+        break;
+      }
+    }
+  }
+  if (!selected) return null;
+
+  const fallbackName = MESSAGING_CHANNEL_LABELS[type];
+  return prisma.messagingChannel
+    .create({
+      data: {
+        type,
+        externalId: normalizedExternalId,
+        name: String(selectedConfig.pageName || selected.name || fallbackName),
+        phoneNumber:
+          type === 'WHATSAPP'
+            ? String(selectedConfig.displayPhoneNumber || selectedConfig.phoneNumber || '').trim() || null
+            : null,
+        integrationId: selected.id,
+        defaultCampaignId:
+          selectedConfig.campaignId && String(selectedConfig.campaignId).trim()
+            ? String(selectedConfig.campaignId)
+            : null,
+        autoCreateLead: true,
+      },
+    })
+    .catch(async (error) => {
+      console.error('[messaging] kanal oluşturulamadı', error);
+      return prisma.messagingChannel.findUnique({
+        where: { type_externalId: { type, externalId: normalizedExternalId } },
+      });
+    });
+}
+
+type ChannelCredentials = {
+  accessToken: string;
+  externalId: string;
+  config: Record<string, any>;
+  integrationId: string | null;
+};
+
+export async function resolveChannelCredentials(channel: MessagingChannel): Promise<ChannelCredentials> {
+  let integration = null as { id: string; config: Prisma.JsonValue | null; name: string } | null;
+  if (channel.integrationId) {
+    integration = await prisma.integration.findUnique({
+      where: { id: channel.integrationId },
+      select: { id: true, config: true, name: true },
+    });
+  }
+  if (!integration) {
+    const integrationType = integrationTypeFromChannel(channel.type);
+    const rows = await prisma.integration.findMany({
+      where: { type: integrationType as any, isActive: true },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, config: true, name: true },
+    });
+    for (const row of rows) {
+      const config = configForIntegration(row);
+      if (integrationExternalId(channel.type, config) === channel.externalId) {
+        integration = row;
+        break;
+      }
+    }
+    if (!integration && rows.length > 0) integration = rows[0];
+  }
+
+  const config = integration ? configForIntegration(integration) : {};
+  let accessToken = '';
+  if (channel.type === 'WHATSAPP') {
+    accessToken = String(
+      config.accessToken || process.env.WHATSAPP_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN || ''
+    ).trim();
+  } else if (channel.type === 'MESSENGER') {
+    accessToken = String(
+      config.pageAccessToken || config.accessToken || process.env.META_PAGE_ACCESS_TOKEN || ''
+    ).trim();
+  } else {
+    accessToken = String(config.accessToken || config.pageAccessToken || '').trim();
+  }
+
+  return {
+    accessToken,
+    externalId: channel.externalId,
+    config,
+    integrationId: integration?.id || null,
+  };
+}
+
+async function fetchMessengerProfile(
+  channel: MessagingChannel,
+  senderId: string
+): Promise<{ profileName?: string; username?: string; avatarUrl?: string }> {
+  if (channel.type === 'WHATSAPP') return {};
+  try {
+    const credentials = await resolveChannelCredentials(channel);
+    if (!credentials.accessToken) return {};
+    const fields = channel.type === 'INSTAGRAM' ? 'name,username,profile_pic' : 'name,profile_pic';
+    const profile = await graphRequest<any>({
+      path: encodeURIComponent(senderId),
+      accessToken: credentials.accessToken,
+      params: { fields },
+      timeoutMs: 8000,
+    });
+    return {
+      profileName: profile?.name ? String(profile.name) : undefined,
+      username: profile?.username ? String(profile.username) : undefined,
+      avatarUrl: profile?.profile_pic ? String(profile.profile_pic) : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+export async function findPatientByPhone(phone?: string | null) {
+  const last10 = lastTenDigits(phone);
+  if (!last10) return null;
+  return prisma.patient.findFirst({
+    where: {
+      OR: [
+        { phone: { contains: last10 } },
+        { mobilePhone: { contains: last10 } },
+        { wiredPhone: { contains: last10 } },
+      ],
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+}
+
+async function findLeadByPhone(phone?: string | null) {
+  const last10 = lastTenDigits(phone);
+  if (!last10) return null;
+  return prisma.lead.findFirst({
+    where: { phone: { contains: last10 } },
+    orderBy: { createdAt: 'asc' },
+  });
+}
+
+type ContactResult = { contact: Contact; identityId: string; created: boolean };
+
+async function ensureContactForSender(params: {
+  channel: MessagingChannel;
+  senderId: string;
+  profileName?: string | null;
+  username?: string | null;
+  avatarUrl?: string | null;
+}): Promise<ContactResult> {
+  const { channel, senderId } = params;
+  const existingIdentity = await prisma.contactIdentity.findUnique({
+    where: {
+      channelType_externalUserId: { channelType: channel.type, externalUserId: senderId },
+    },
+    include: { contact: true },
+  });
+
+  if (existingIdentity) {
+    const updates: Prisma.ContactIdentityUpdateInput = { lastSeenAt: new Date() };
+    if (params.profileName && params.profileName !== existingIdentity.profileName) {
+      updates.profileName = params.profileName;
+    }
+    if (params.username) updates.username = params.username;
+    if (params.avatarUrl) updates.avatarUrl = params.avatarUrl;
+    await prisma.contactIdentity.update({ where: { id: existingIdentity.id }, data: updates });
+
+    if (params.profileName && existingIdentity.contact.name.endsWith('Kullanıcısı')) {
+      await prisma.contact.update({
+        where: { id: existingIdentity.contactId },
+        data: { name: params.profileName },
+      });
+    }
+    return {
+      contact: existingIdentity.contact,
+      identityId: existingIdentity.id,
+      created: false,
+    };
+  }
+
+  const profile =
+    params.profileName || params.username
+      ? { profileName: params.profileName || undefined, username: params.username || undefined, avatarUrl: params.avatarUrl || undefined }
+      : await fetchMessengerProfile(channel, senderId);
+
+  const phone = channel.type === 'WHATSAPP' ? normalizePhoneForCrm(senderId) : null;
+  const patient = phone ? await findPatientByPhone(phone) : null;
+  const existingContact = phone
+    ? await prisma.contact.findFirst({
+        where: { phone: { contains: lastTenDigits(phone) } },
+        orderBy: { createdAt: 'asc' },
+      })
+    : null;
+
+  if (existingContact) {
+    const identity = await prisma.contactIdentity.create({
+      data: {
+        contactId: existingContact.id,
+        channelType: channel.type,
+        externalUserId: senderId,
+        profileName: profile.profileName || null,
+        username: profile.username || null,
+        avatarUrl: profile.avatarUrl || null,
+      },
+    });
+    if (patient && !existingContact.patientId) {
+      await prisma.contact.update({
+        where: { id: existingContact.id },
+        data: { patientId: patient.id },
+      });
+    }
+    return { contact: existingContact, identityId: identity.id, created: false };
+  }
+
+  const fallbackName = `${MESSAGING_CHANNEL_LABELS[channel.type]} Kullanıcısı`;
+  const contactName =
+    profile.profileName ||
+    (patient ? `${patient.name} ${patient.surname}`.trim() : '') ||
+    fallbackName;
+
+  const contact = await prisma.contact.create({
+    data: {
+      name: contactName,
+      phone: phone || null,
+      patientId: patient?.id || null,
+    },
+  });
+
+  const identity = await prisma.contactIdentity.create({
+    data: {
+      contactId: contact.id,
+      channelType: channel.type,
+      externalUserId: senderId,
+      profileName: profile.profileName || null,
+      username: profile.username || null,
+      avatarUrl: profile.avatarUrl || null,
+    },
+  });
+
+  return { contact, identityId: identity.id, created: true };
+}
+
+async function ensureLeadForContact(params: {
+  contact: Contact;
+  channel: MessagingChannel;
+  senderId: string;
+}): Promise<{ lead: { id: string } | null; created: boolean }> {
+  const { contact, channel, senderId } = params;
+  if (!channel.autoCreateLead) return { lead: null, created: false };
+
+  if (contact.leadId) {
+    const lead = await prisma.lead.findUnique({ where: { id: contact.leadId }, select: { id: true } });
+    if (lead) return { lead, created: false };
+  }
+
+  if (contact.patientId) {
+    const patientLead = await prisma.lead.findFirst({
+      where: { patientId: contact.patientId },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    if (patientLead) {
+      await prisma.contact.update({ where: { id: contact.id }, data: { leadId: patientLead.id } });
+      return { lead: patientLead, created: false };
+    }
+  }
+
+  const phoneLead = await findLeadByPhone(contact.phone);
+  if (phoneLead) {
+    await prisma.contact.update({ where: { id: contact.id }, data: { leadId: phoneLead.id } });
+    return { lead: phoneLead, created: false };
+  }
+
+  const externalId = `inbox:${channel.type}:${senderId}`;
+  const existingByExternal = await prisma.lead.findFirst({
+    where: { externalId, source: MESSAGING_SOURCE_BY_CHANNEL[channel.type] },
+    select: { id: true },
+  });
+  if (existingByExternal) {
+    await prisma.contact.update({ where: { id: contact.id }, data: { leadId: existingByExternal.id } });
+    return { lead: existingByExternal, created: false };
+  }
+
+  const patient = contact.patientId
+    ? await prisma.patient.findUnique({ where: { id: contact.patientId } })
+    : null;
+  const lead = await prisma.lead.create({
+    data: {
+      name: patient ? `${patient.name} ${patient.surname}`.trim() : contact.name || 'Mesaj Lead',
+      phone: contact.phone || '',
+      source: MESSAGING_SOURCE_BY_CHANNEL[channel.type],
+      campaignId: channel.defaultCampaignId || null,
+      externalId,
+      status: 'NEW',
+      rawPayload: {
+        messagingChannelId: channel.id,
+        externalUserId: senderId,
+        channelType: channel.type,
+      },
+    },
+  });
+  await prisma.contact.update({ where: { id: contact.id }, data: { leadId: lead.id } });
+  await recordLeadCreated(lead);
+  return { lead, created: true };
+}
+
+export type IngestMessageInput = {
+  channelType: MessagingChannelType;
+  channelExternalId: string;
+  senderId: string;
+  senderName?: string | null;
+  username?: string | null;
+  avatarUrl?: string | null;
+  externalId?: string | null;
+  direction?: MessageDirection;
+  kind?: string | null;
+  body?: string | null;
+  mediaUrl?: string | null;
+  timestamp?: Date | null;
+  rawPayload?: unknown;
+};
+
+export type IngestResult = {
+  conversation: Conversation;
+  contact: Contact;
+  message: Message;
+  lead: { id: string } | null;
+  duplicate: boolean;
+};
+
+export async function ingestMessage(input: IngestMessageInput): Promise<IngestResult | null> {
+  if (!isMessagingEnabled()) return null;
+
+  const externalId = String(input.externalId || '').trim();
+  if (externalId) {
+    const existing = await prisma.message.findUnique({
+      where: { externalId },
+      include: { conversation: true },
+    });
+    if (existing) {
+      const contact = await prisma.contact.findUnique({ where: { id: existing.conversation.contactId } });
+      if (!contact) return null;
+      return {
+        conversation: existing.conversation,
+        contact,
+        message: existing,
+        lead: existing.conversation.leadId ? { id: existing.conversation.leadId } : null,
+        duplicate: true,
+      };
+    }
+  }
+
+  const channel = await ensureMessagingChannel(input.channelType, input.channelExternalId);
+  if (!channel || !channel.isActive) return null;
+
+  const senderId = String(input.senderId || '').trim();
+  if (!senderId) return null;
+
+  const contactResult = await ensureContactForSender({
+    channel,
+    senderId,
+    profileName: input.senderName,
+    username: input.username,
+    avatarUrl: input.avatarUrl,
+  });
+  let contact = contactResult.contact;
+
+  if (!contact.patientId && contact.phone) {
+    const patient = await findPatientByPhone(contact.phone);
+    if (patient) {
+      contact = await prisma.contact.update({
+        where: { id: contact.id },
+        data: { patientId: patient.id },
+      });
+    }
+  }
+
+  const leadResult = await ensureLeadForContact({ contact, channel, senderId });
+  const direction = input.direction || 'INBOUND';
+  const body = String(input.body || '').trim();
+  const kind = String(input.kind || 'TEXT');
+  const sentAt = input.timestamp && !Number.isNaN(input.timestamp.getTime()) ? input.timestamp : new Date();
+  const preview = messagePreview(body, kind);
+  const unreadIncrement = direction === 'INBOUND' ? 1 : 0;
+
+  const conversation = await prisma.conversation.upsert({
+    where: {
+      channelId_externalThreadId: { channelId: channel.id, externalThreadId: senderId },
+    },
+    create: {
+      channelId: channel.id,
+      contactId: contact.id,
+      externalThreadId: senderId,
+      leadId: leadResult.lead?.id || null,
+      patientId: contact.patientId || null,
+      lastMessageAt: sentAt,
+      lastMessagePreview: preview,
+      unreadCount: unreadIncrement,
+    },
+    update: {
+      contactId: contact.id,
+      lastMessageAt: sentAt,
+      lastMessagePreview: preview,
+      ...(leadResult.lead ? { leadId: leadResult.lead.id } : {}),
+      ...(contact.patientId ? { patientId: contact.patientId } : {}),
+      ...(direction === 'INBOUND' ? { unreadCount: { increment: 1 } } : {}),
+    },
+  });
+
+  const message = await prisma.message.create({
+    data: {
+      conversationId: conversation.id,
+      externalId: externalId || null,
+      direction,
+      channelType: channel.type,
+      kind,
+      body: body || null,
+      mediaUrl: input.mediaUrl || null,
+      status: direction === 'INBOUND' ? 'RECEIVED' : 'SENT',
+      sentAt,
+      rawPayload: (input.rawPayload as Prisma.InputJsonValue | undefined) ?? undefined,
+    },
+  });
+
+  return {
+    conversation,
+    contact,
+    message,
+    lead: leadResult.lead,
+    duplicate: false,
+  };
+}
+
+export async function updateMessageStatuses(params: {
+  externalIds: string[];
+  status: MessageStatus;
+  error?: string | null;
+}) {
+  const ids = params.externalIds.map((id) => String(id || '').trim()).filter(Boolean);
+  if (ids.length === 0) return 0;
+  const result = await prisma.message.updateMany({
+    where: { externalId: { in: ids }, direction: 'OUTBOUND' },
+    data: { status: params.status, error: params.error || null },
+  });
+  return result.count;
+}
+
+export async function markConversationRead(params: {
+  channelType: MessagingChannelType;
+  channelExternalId: string;
+  externalThreadId: string;
+  before?: Date | null;
+}) {
+  const channel = await prisma.messagingChannel.findUnique({
+    where: {
+      type_externalId: { type: params.channelType, externalId: String(params.channelExternalId || '').trim() },
+    },
+    select: { id: true },
+  });
+  if (!channel) return 0;
+
+  const conversation = await prisma.conversation.findUnique({
+    where: {
+      channelId_externalThreadId: {
+        channelId: channel.id,
+        externalThreadId: String(params.externalThreadId || '').trim(),
+      },
+    },
+    select: { id: true },
+  });
+  if (!conversation) return 0;
+
+  const result = await prisma.message.updateMany({
+    where: {
+      conversationId: conversation.id,
+      direction: 'OUTBOUND',
+      status: { not: 'READ' },
+      ...(params.before && !Number.isNaN(params.before.getTime()) ? { sentAt: { lte: params.before } } : {}),
+    },
+    data: { status: 'READ', error: null },
+  });
+  return result.count;
+}
+
+export async function sendGraphMessage(params: {
+  channel: MessagingChannel;
+  recipientId: string;
+  text: string;
+}) {
+  const credentials = await resolveChannelCredentials(params.channel);
+  if (!credentials.accessToken) {
+    const error = new Error('Kanal için erişim tokenı tanımlı değil. Entegrasyon ayarlarını kontrol edin.');
+    (error as Error & { statusCode?: number }).statusCode = 400;
+    throw error;
+  }
+
+  const path = `${encodeURIComponent(credentials.externalId)}/messages`;
+  if (params.channel.type === 'WHATSAPP') {
+    const response = await graphRequest<any>({
+      method: 'POST',
+      path,
+      accessToken: credentials.accessToken,
+      body: {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: phoneDigits(params.recipientId),
+        type: 'text',
+        text: { preview_url: true, body: params.text },
+      },
+      timeoutMs: 20000,
+    });
+    return {
+      externalId: response?.messages?.[0]?.id ? String(response.messages[0].id) : null,
+      response,
+    };
+  }
+
+  if (params.channel.type === 'MESSENGER') {
+    const response = await graphRequest<any>({
+      method: 'POST',
+      path,
+      accessToken: credentials.accessToken,
+      body: {
+        recipient: { id: params.recipientId },
+        messaging_type: 'RESPONSE',
+        message: { text: params.text },
+      },
+      timeoutMs: 20000,
+    });
+    return {
+      externalId: response?.message_id ? String(response.message_id) : null,
+      response,
+    };
+  }
+
+  const response = await graphRequest<any>({
+    method: 'POST',
+    path,
+    accessToken: credentials.accessToken,
+    body: {
+      recipient: { id: params.recipientId },
+      message: { text: params.text },
+    },
+    timeoutMs: 20000,
+  });
+  return {
+    externalId: response?.message_id ? String(response.message_id) : null,
+    response,
+  };
+}
+
+export async function syncChannelsFromIntegrations() {
+  const integrations = await prisma.integration.findMany({
+    where: { isActive: true, type: { in: ['WHATSAPP', 'META_MESSENGER', 'INSTAGRAM_DM'] as any } },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  const rows: { id: string; type: MessagingChannelType; externalId: string; name: string }[] = [];
+  for (const integration of integrations) {
+    const type = channelTypeFromIntegration(integration.type);
+    if (!type) continue;
+    const config = configForIntegration(integration);
+    const externalId = integrationExternalId(type, config);
+    if (!externalId) continue;
+
+    const existing = await prisma.messagingChannel.findUnique({
+      where: { type_externalId: { type, externalId } },
+    });
+    if (existing) {
+      rows.push({ id: existing.id, type, externalId, name: existing.name });
+      continue;
+    }
+
+    const channel = await prisma.messagingChannel.create({
+      data: {
+        type,
+        externalId,
+        name: String(config.pageName || integration.name || MESSAGING_CHANNEL_LABELS[type]),
+        phoneNumber:
+          type === 'WHATSAPP'
+            ? String(config.displayPhoneNumber || config.phoneNumber || '').trim() || null
+            : null,
+        integrationId: integration.id,
+        defaultCampaignId:
+          config.campaignId && String(config.campaignId).trim() ? String(config.campaignId) : null,
+        autoCreateLead: true,
+      },
+    });
+    rows.push({ id: channel.id, type, externalId, name: channel.name });
+  }
+
+  return rows;
+}
+
+export function conversationDisplayName(conversation: {
+  contact?: { name: string } | null;
+  patient?: { name: string; surname: string } | null;
+}) {
+  if (conversation.patient) {
+    return `${conversation.patient.name} ${conversation.patient.surname}`.trim();
+  }
+  return conversation.contact?.name || 'İsimsiz kişi';
+}

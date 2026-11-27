@@ -19,6 +19,7 @@ export const ROUTES = {
   CLINICAL: '/clinical',
   APPOINTMENTS: '/appointments',
   LEADS: '/leads',
+  MESSAGING: '/messages',
   TREATMENT: '/treatment',
   INVOICES: '/invoices',
   COLLECTIONS: '/collections',

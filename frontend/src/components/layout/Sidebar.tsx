@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useAppStore } from '../../store/appStore';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { ROUTES } from '../../lib/constants';
+import { useMessagingEnabled } from '../../lib/messaging';
 
 type NavItem = { label: string; path: string; icon: string };
 
@@ -59,8 +60,16 @@ const common: Record<string, NavItem[]> = {
 export const Sidebar: React.FC<{ user: any; open?: boolean; onClose?: () => void }> = ({ user, open, onClose }) => {
   const { logout } = useAppStore();
   const navigate = useNavigate();
+  const messagingEnabled = useMessagingEnabled();
 
-  const routes = common[user.role] || common.ADMIN;
+  const routes = useMemo(() => {
+    const base = common[user.role] || common.ADMIN;
+    if (!messagingEnabled) return base;
+    const messagingItem: NavItem = { label: 'Mesajlar', path: ROUTES.MESSAGING, icon: '💬' };
+    const leadIndex = base.findIndex((item) => item.path === ROUTES.LEADS);
+    if (leadIndex === -1) return [...base, messagingItem];
+    return [...base.slice(0, leadIndex + 1), messagingItem, ...base.slice(leadIndex + 1)];
+  }, [user.role, messagingEnabled]);
 
   const content = (
     <>

@@ -24,6 +24,7 @@ import formRoutes, { publicFormsRouter } from './routes/forms';
 import tariffRoutes from './routes/tariffs';
 import catalogRoutes from './routes/catalog';
 import clinicalRoutes from './routes/clinical';
+import messagingRoutes from './routes/messaging';
 import { auditMiddleware } from './middleware/audit';
 import { startMetaLeadSyncJob } from './lib/metaSyncJob';
 
@@ -96,6 +97,7 @@ app.use('/api/forms', formRoutes);
 app.use('/api/tariffs', tariffRoutes);
 app.use('/api/catalog', catalogRoutes);
 app.use('/api/clinical', clinicalRoutes);
+app.use('/api/messaging', messagingRoutes);
 app.use('/api/public/forms', publicFormsRouter);
 
 app.use(errorHandler);
