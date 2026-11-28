@@ -1,0 +1,461 @@
+import { IntegrationType } from '@prisma/client';
+import { prisma } from './prisma';
+import { decryptConfig } from './secrets';
+import { isMessagingEnabled } from './messaging';
+import {
+  getInstagramAccountSubscription,
+  getMetaAppSubscriptions,
+  getMetaPageSubscription,
+  getWhatsAppWabaSubscription,
+  metaOAuthSettings,
+  registerMessagingWebhookObjects,
+  subscribeInstagramAccount,
+  subscribeMetaPage,
+  subscribeWhatsAppWaba,
+} from './metaConnect';
+
+export type MessagingSetupAction = {
+  key: string;
+  label: string;
+  ok: boolean;
+  detail?: string;
+};
+
+const MESSAGING_INTEGRATION_TYPES = [
+  IntegrationType.META_MESSENGER,
+  IntegrationType.INSTAGRAM_DM,
+  IntegrationType.WHATSAPP,
+];
+
+function readConfig(config: unknown): Record<string, any> {
+  try {
+    const parsed = decryptConfig(config as any);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function text(value: unknown) {
+  return String(value ?? '').trim();
+}
+
+function credential(config: Record<string, any>, keys: string[]) {
+  for (const key of keys) {
+    const value = text(config[key]);
+    if (value) return value;
+  }
+  return '';
+}
+
+function fieldNames(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .map((row) => (typeof row === 'string' ? row : text((row as any)?.name)))
+      .filter(Boolean);
+  }
+  if (typeof value === 'string') {
+    return value
+      .split(',')
+      .map((row) => row.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function subscriptionHasApp(rows: any[], appId: string) {
+  if (!appId) return false;
+  return rows.some((row) => {
+    const id = text(row?.app_id || row?.id);
+    return id === appId;
+  });
+}
+
+export async function refreshMessagingSubscriptions() {
+  const settings = metaOAuthSettings();
+  const actions: MessagingSetupAction[] = [];
+  const warnings: string[] = [];
+
+  const appRegistered = await registerMessagingWebhookObjects();
+  for (const subscription of appRegistered.subscriptions) {
+    const label =
+      subscription.object === 'page'
+        ? 'Page webhook (messages)'
+        : subscription.object === 'instagram'
+          ? 'Instagram webhook'
+          : subscription.object === 'whatsapp_business_account'
+            ? 'WhatsApp webhook'
+            : `${subscription.object} webhook`;
+    const names = fieldNames(subscription.fields);
+    const hasMessages = names.includes('messages');
+    const ok = subscription.ok && hasMessages;
+    actions.push({
+      key: `app_${subscription.object}`,
+      label,
+      ok,
+      detail: ok
+        ? subscription.fields
+        : subscription.ok
+          ? `Abonelik kuruldu ancak messages alanı yok: ${subscription.fields || '-'}`
+          : subscription.error,
+    });
+    if (!ok) {
+      warnings.push(
+        `${label}: ${
+          subscription.ok
+            ? `messages alanı abone edilemedi (${subscription.fields || '-'})`
+            : subscription.error || 'abonelik kurulamadı'
+        }`
+      );
+    }
+  }
+
+  const integrations = await prisma.integration.findMany({
+    where: { type: { in: MESSAGING_INTEGRATION_TYPES }, isActive: true },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  for (const integration of integrations) {
+    const config = readConfig(integration.config);
+    if (integration.type === IntegrationType.META_MESSENGER) {
+      const pageId = text(config.pageId);
+      const token = credential(config, ['pageAccessToken', 'accessToken']);
+      const label = `${integration.name} sayfa aboneliği`;
+      if (!pageId || !token) {
+        actions.push({ key: `page_${integration.id}`, label, ok: false, detail: 'pageId veya token eksik' });
+        warnings.push(`${label}: pageId veya token eksik`);
+        continue;
+      }
+      try {
+        await subscribeMetaPage(pageId, token);
+        actions.push({ key: `page_${integration.id}`, label, ok: true, detail: `Sayfa ${pageId}` });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        actions.push({ key: `page_${integration.id}`, label, ok: false, detail: message });
+        warnings.push(`${label}: ${message}`);
+      }
+      continue;
+    }
+
+    if (integration.type === IntegrationType.INSTAGRAM_DM) {
+      const accountId = text(config.accountId);
+      const token = credential(config, ['pageAccessToken', 'accessToken']);
+      const label = `${integration.name} Instagram aboneliği`;
+      if (!accountId || !token) {
+        actions.push({ key: `instagram_${integration.id}`, label, ok: false, detail: 'accountId veya token eksik' });
+        warnings.push(`${label}: accountId veya token eksik`);
+        continue;
+      }
+      try {
+        await subscribeInstagramAccount(accountId, token);
+        actions.push({ key: `instagram_${integration.id}`, label, ok: true, detail: `Hesap ${accountId}` });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        actions.push({ key: `instagram_${integration.id}`, label, ok: false, detail: message });
+        warnings.push(`${label}: ${message}`);
+      }
+      continue;
+    }
+
+    if (integration.type === IntegrationType.WHATSAPP) {
+      const wabaId = text(config.wabaId);
+      const token = credential(config, ['accessToken']);
+      const label = `${integration.name} WhatsApp WABA aboneliği`;
+      if (!wabaId || !token) {
+        actions.push({ key: `whatsapp_${integration.id}`, label, ok: false, detail: 'wabaId veya token eksik' });
+        warnings.push(`${label}: wabaId veya token eksik`);
+        continue;
+      }
+      try {
+        await subscribeWhatsAppWaba(wabaId, token);
+        actions.push({ key: `whatsapp_${integration.id}`, label, ok: true, detail: `WABA ${wabaId}` });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        actions.push({ key: `whatsapp_${integration.id}`, label, ok: false, detail: message });
+        warnings.push(`${label}: ${message}`);
+      }
+    }
+  }
+
+  return {
+    ok: warnings.length === 0,
+    app: {
+      callbackUrl: appRegistered.callbackUrl,
+      subscriptions: appRegistered.subscriptions,
+    },
+    actions,
+    warnings,
+  };
+}
+
+export async function diagnoseMessaging() {
+  const settings = metaOAuthSettings();
+  const checks: {
+    key: string;
+    label: string;
+    ok: boolean;
+    level: 'error' | 'warning' | 'info';
+    detail?: string;
+  }[] = [];
+
+  const enabled = isMessagingEnabled();
+  checks.push({
+    key: 'module',
+    label: 'Mesajlaşma modülü',
+    ok: enabled,
+    level: enabled ? 'info' : 'error',
+    detail: enabled ? 'Açık' : 'Kapalı (MESSAGING_MODULE_ENABLED=true olmalı)',
+  });
+
+  checks.push({
+    key: 'app',
+    label: 'Meta uygulaması',
+    ok: settings.configured,
+    level: settings.configured ? 'info' : 'error',
+    detail: settings.configured
+      ? `App ID: ${settings.appId} · Callback: ${settings.publicUrl}/api/webhooks/meta`
+      : 'META_APP_ID veya META_APP_SECRET eksik',
+  });
+
+  if (!settings.configured) {
+    return {
+      enabled,
+      app: {
+        configured: false,
+        callbackUrl: `${settings.publicUrl}/api/webhooks/meta`,
+      },
+      checks,
+      integrations: [],
+      channels: [],
+      appSubscriptions: [],
+      inboundEvents: [],
+      lastInbound: null,
+    };
+  }
+
+  let appSubscriptions: any[] = [];
+  try {
+    appSubscriptions = await getMetaAppSubscriptions();
+    const expected = ['page', 'instagram', 'whatsapp_business_account'];
+    for (const object of expected) {
+      const subscription = appSubscriptions.find((row) => text(row?.object) === object);
+      const names = fieldNames(subscription?.fields);
+      const callback = text(subscription?.callback_url);
+      const callbackOk = callback === `${settings.publicUrl}/api/webhooks/meta`;
+      const ok = Boolean(subscription) && names.includes('messages') && callbackOk;
+      checks.push({
+        key: `app_subscription_${object}`,
+        label: `App aboneliği: ${object}`,
+        ok,
+        level: ok ? 'info' : 'error',
+        detail: subscription
+          ? `Alanlar: ${names.join(', ') || '-'} · Callback: ${callback || '-'}${
+              callbackOk ? '' : ' (PUBLIC_APP_URL ile eşleşmiyor)'
+            }`
+          : 'Abonelik yok',
+      });
+    }
+  } catch (error) {
+    checks.push({
+      key: 'app_subscriptions',
+      label: 'App abonelikleri okunamadı',
+      ok: false,
+      level: 'error',
+      detail: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  const integrations = await prisma.integration.findMany({
+    where: { type: { in: MESSAGING_INTEGRATION_TYPES } },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  for (const integration of integrations) {
+    const config = readConfig(integration.config);
+    let missing: string[] = [];
+    if (integration.type === IntegrationType.META_MESSENGER) {
+      missing = ['pageId', 'pageAccessToken'].filter((key) => !text(config[key]));
+    } else if (integration.type === IntegrationType.INSTAGRAM_DM) {
+      missing = ['accountId', 'accessToken'].filter((key) => !text(config[key]));
+    } else if (integration.type === IntegrationType.WHATSAPP) {
+      missing = ['phoneNumberId', 'wabaId', 'accessToken'].filter((key) => !text(config[key]));
+    }
+    checks.push({
+      key: `integration_${integration.id}`,
+      label: `${integration.name} (${integration.type})`,
+      ok: integration.isActive && missing.length === 0,
+      level: integration.isActive && missing.length === 0 ? 'info' : 'error',
+      detail: integration.isActive
+        ? missing.length
+          ? `Eksik alanlar: ${missing.join(', ')}`
+          : 'Aktif ve yapılandırılmış'
+        : 'Pasif',
+    });
+  }
+
+  for (const type of MESSAGING_INTEGRATION_TYPES) {
+    if (!integrations.some((row) => row.type === type && row.isActive)) {
+      checks.push({
+        key: `missing_integration_${type}`,
+        label: `${type} entegrasyonu`,
+        ok: false,
+        level: 'error',
+        detail: 'Aktif entegrasyon yok',
+      });
+    }
+  }
+
+  const channels = await prisma.messagingChannel.findMany({
+    include: {
+      integration: { select: { id: true, name: true, type: true, isActive: true } },
+      _count: { select: { conversations: true } },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+
+  for (const channel of channels) {
+    const ok = channel.isActive && (!channel.integration || channel.integration.isActive);
+    checks.push({
+      key: `channel_${channel.id}`,
+      label: `Kanal: ${channel.name}`,
+      ok,
+      level: ok ? 'info' : 'warning',
+      detail: `${channel.type} · ${channel.externalId} · ${channel._count.conversations} sohbet${
+        channel.integration ? ` · Entegrasyon: ${channel.integration.name}` : ' · Entegrasyon bağlı değil'
+      }`,
+    });
+  }
+  if (channels.length === 0) {
+    checks.push({
+      key: 'channels',
+      label: 'Mesaj kanalları',
+      ok: false,
+      level: 'warning',
+      detail: 'Kanal yok; entegrasyon aktifse ilk gelen mesajda otomatik oluşturulur',
+    });
+  }
+
+  for (const integration of integrations.filter((row) => row.isActive)) {
+    const config = readConfig(integration.config);
+    try {
+      if (integration.type === IntegrationType.META_MESSENGER) {
+        const pageId = text(config.pageId);
+        const token = credential(config, ['pageAccessToken', 'accessToken']);
+        if (!pageId || !token) continue;
+        const rows = await getMetaPageSubscription(pageId, token);
+        const ok = subscriptionHasApp(rows, settings.appId);
+        checks.push({
+          key: `live_page_${integration.id}`,
+          label: `${integration.name} sayfa-app bağlantısı`,
+          ok,
+          level: ok ? 'info' : 'error',
+          detail: ok ? `App ${settings.appId} sayfaya bağlı` : `App ${settings.appId} sayfaya bağlı değil`,
+        });
+      } else if (integration.type === IntegrationType.INSTAGRAM_DM) {
+        const accountId = text(config.accountId);
+        const token = credential(config, ['pageAccessToken', 'accessToken']);
+        if (!accountId || !token) continue;
+        const rows = await getInstagramAccountSubscription(accountId, token);
+        const ok = subscriptionHasApp(rows, settings.appId);
+        checks.push({
+          key: `live_instagram_${integration.id}`,
+          label: `${integration.name} Instagram-app bağlantısı`,
+          ok,
+          level: ok ? 'info' : 'error',
+          detail: ok ? `App ${settings.appId} hesaba bağlı` : `App ${settings.appId} hesaba bağlı değil`,
+        });
+      } else if (integration.type === IntegrationType.WHATSAPP) {
+        const wabaId = text(config.wabaId);
+        const token = credential(config, ['accessToken']);
+        if (!wabaId || !token) continue;
+        const rows = await getWhatsAppWabaSubscription(wabaId, token);
+        const ok = subscriptionHasApp(rows, settings.appId);
+        checks.push({
+          key: `live_whatsapp_${integration.id}`,
+          label: `${integration.name} WABA-app bağlantısı`,
+          ok,
+          level: ok ? 'info' : 'error',
+          detail: ok ? `App ${settings.appId} WABA'ya bağlı` : `App ${settings.appId} WABA'ya bağlı değil`,
+        });
+      }
+    } catch (error) {
+      checks.push({
+        key: `live_subscription_${integration.id}`,
+        label: `${integration.name} canlı abonelik kontrolü`,
+        ok: false,
+        level: 'warning',
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  const inboundEvents = await prisma.inboundEvent.findMany({
+    where: { type: { in: ['WHATSAPP', 'META_MESSENGER', 'INSTAGRAM_DM'] } },
+    orderBy: { createdAt: 'desc' },
+    take: 10,
+    select: { id: true, type: true, status: true, error: true, createdAt: true, externalId: true },
+  });
+  checks.push({
+    key: 'inbound_events',
+    label: 'Son mesaj olayları',
+    ok: inboundEvents.length > 0,
+    level: inboundEvents.length > 0 ? 'info' : 'warning',
+    detail:
+      inboundEvents.length > 0
+        ? `${inboundEvents.length} son kayıt (${inboundEvents.filter((row) => row.status === 'PROCESSED').length} işlendi)`
+        : 'Hiç mesaj olayı yok; webhook Meta tarafından gönderilmiyor olabilir',
+  });
+
+  const lastInbound = await prisma.message.findFirst({
+    where: { direction: 'INBOUND' },
+    orderBy: { sentAt: 'desc' },
+    select: { sentAt: true, channelType: true },
+  });
+  checks.push({
+    key: 'last_inbound',
+    label: 'Son gelen mesaj',
+    ok: Boolean(lastInbound),
+    level: lastInbound ? 'info' : 'warning',
+    detail: lastInbound
+      ? `${lastInbound.channelType} · ${lastInbound.sentAt.toISOString()}`
+      : 'Henüz gelen mesaj kaydedilmedi',
+  });
+
+  return {
+    enabled,
+    app: {
+      configured: settings.configured,
+      appId: settings.appId,
+      callbackUrl: `${settings.publicUrl}/api/webhooks/meta`,
+      verifyTokenConfigured: Boolean(process.env.META_VERIFY_TOKEN),
+      verifyTokenIsDefault: settings.verifyToken === 'saatci_verify_token_change_me',
+    },
+    checks,
+    integrations: integrations.map((row) => ({
+      id: row.id,
+      name: row.name,
+      type: row.type,
+      isActive: row.isActive,
+      lastEventAt: row.lastEventAt,
+      lastError: row.lastError,
+    })),
+    channels: channels.map((row) => ({
+      id: row.id,
+      name: row.name,
+      type: row.type,
+      externalId: row.externalId,
+      isActive: row.isActive,
+      integrationId: row.integrationId,
+      integrationName: row.integration?.name || null,
+      conversations: row._count.conversations,
+    })),
+    appSubscriptions: appSubscriptions.map((row) => ({
+      object: row?.object,
+      callbackUrl: row?.callback_url,
+      active: row?.active,
+      fields: fieldNames(row?.fields),
+    })),
+    inboundEvents,
+    lastInbound,
+  };
+}

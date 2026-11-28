@@ -13,6 +13,7 @@ import {
   sendGraphMessage,
   syncChannelsFromIntegrations,
 } from '../lib/messaging';
+import { diagnoseMessaging, refreshMessagingSubscriptions } from '../lib/messagingSetup';
 
 const router = Router();
 
@@ -133,6 +134,24 @@ router.use((_req: Request, res: Response, next) => {
 });
 
 router.use(authMiddleware);
+
+router.get(
+  '/diagnostics',
+  roleGuard('ADMIN'),
+  asyncHandler(async (_req: AuthRequest, res: Response) => {
+    const data = await diagnoseMessaging();
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
+  '/actions/subscribe',
+  roleGuard('ADMIN'),
+  asyncHandler(async (_req: AuthRequest, res: Response) => {
+    const data = await refreshMessagingSubscriptions();
+    res.json({ success: true, data });
+  })
+);
 
 router.get(
   '/conversations',

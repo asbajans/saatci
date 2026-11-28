@@ -357,3 +357,66 @@ export type MessagingContext = {
     medicalRecord?: { allergies?: string | null; chronicDiseases?: string | null; medications?: string | null; notes?: string | null } | null;
   }) | null;
 };
+
+export type MessagingDiagnosticCheck = {
+  key: string;
+  label: string;
+  ok: boolean;
+  level: 'error' | 'warning' | 'info';
+  detail?: string;
+};
+
+export type MessagingDiagnostics = {
+  enabled: boolean;
+  app: {
+    configured: boolean;
+    appId?: string;
+    callbackUrl: string;
+    verifyTokenConfigured?: boolean;
+    verifyTokenIsDefault?: boolean;
+  };
+  checks: MessagingDiagnosticCheck[];
+  integrations: {
+    id: string;
+    name: string;
+    type: string;
+    isActive: boolean;
+    lastEventAt?: string | null;
+    lastError?: string | null;
+  }[];
+  channels: {
+    id: string;
+    name: string;
+    type: MessagingChannelType;
+    externalId: string;
+    isActive: boolean;
+    integrationId?: string | null;
+    integrationName?: string | null;
+    conversations: number;
+  }[];
+  appSubscriptions: {
+    object?: string;
+    callbackUrl?: string;
+    active?: boolean;
+    fields: string[];
+  }[];
+  inboundEvents: {
+    id: string;
+    type: string;
+    status: string;
+    error?: string | null;
+    createdAt: string;
+    externalId?: string | null;
+  }[];
+  lastInbound: { sentAt: string; channelType: MessagingChannelType } | null;
+};
+
+export type MessagingSubscriptionRefresh = {
+  ok: boolean;
+  app: {
+    callbackUrl: string;
+    subscriptions: { object: string; ok: boolean; fields?: string; error?: string }[];
+  };
+  actions: { key: string; label: string; ok: boolean; detail?: string }[];
+  warnings: string[];
+};

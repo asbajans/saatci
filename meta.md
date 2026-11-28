@@ -83,9 +83,11 @@ Webhook doğrulaması tek başına yeterli değildir. Meta'nın lead olayların�
 
 ```bash
 curl -X POST "https://graph.facebook.com/v26.0/{page-id}/subscribed_apps" \
-  -d "subscribed_fields=leadgen,messaging" \
+  -d "subscribed_fields=leadgen,messages,messaging_postbacks,message_reactions" \
   -d "access_token={page-access-token}"
 ```
+
+> Önemli: Page webhook alanı `messaging` değil **`messages`**'tir. `messaging` yazılırsa Meta aboneliği reddeder veya yalnızca `leadgen` alanı kurulur; Messenger mesajları gelmez.
 
 CRM panelindeki **Meta ile Bağlan** veya **Token ile Otomatik Kur** düğmeleri bu adımı sizin yerinize yapar. Elle yapıldıysa **Meta Tanılama** ekranında "sayfa uygulamaya abone" satırı yeşil olmalıdır.
 
@@ -151,11 +153,18 @@ Meta'dan gelen gerçek zamanlı lead ve mesaj olaylarını CRM'e almak için web
 ### Uygulamada Webhook Ekleme
 
 1. [https://developers.facebook.com](https://developers.facebook.com) > Uygulamanız > **Webhooks** bölümüne gidin.
-2. **Page** objesini seçin ve `leadgen` ile `messaging` alanlarına abone olun.
+2. **Page** objesini seçin ve `leadgen` ile `messages` alanlarına abone olun (isteğe bağlı: `messaging_postbacks`, `message_reactions`).
 3. **Callback URL** alanına `https://saatci.asb.web.tr/api/webhooks/meta` yazın.
 4. **Verify Token** alanına `META_VERIFY_TOKEN` değerini yazın.
-5. Kaydedin ve aboneliği onaylayın.
-6. **Sayfayı uygulamaya abone edin** (yukarıdaki `subscribed_apps` adımı). Bu yapılmazsa doğrulama başarılı olsa bile hiçbir lead webhook'u gelmez.
+5. **Instagram** objesini seçin ve `messages` alanına abone olun (isteğe bağlı: `messaging_postbacks`, `message_reactions`).
+6. **WhatsApp Business Account** objesini seçin ve `messages` alanına abone olun.
+7. Kaydedin ve aboneliği onaylayın.
+8. **Sayfayı uygulamaya abone edin** (yukarıdaki `subscribed_apps` adımı). Bu yapılmazsa doğrulama başarılı olsa bile hiçbir lead webhook'u gelmez.
+9. Instagram profesyonel hesabını ve WhatsApp WABA'yı da uygulamaya abone edin:
+   ```bash
+   curl -X POST "https://graph.facebook.com/v26.0/{ig-account-id}/subscribed_apps?subscribed_fields=messages,messaging_postbacks,message_reactions&access_token={page-access-token}"
+   curl -X POST "https://graph.facebook.com/v26.0/{waba-id}/subscribed_apps?access_token={whatsapp-access-token}"
+   ```
 
 > Webhook imza doğrulaması `META_APP_SECRET` tanımlıysa `X-Hub-Signature-256` ile yapılır. `META_APP_SECRET` yanlışsa Meta istekleri 403 alır ve hiçbir olay işlenmez.
 
@@ -166,7 +175,7 @@ Panelde **Entegrasyon & Kampanya > Meta Reklamlar** sekmesinde iki yöntem vard�
 - **Meta ile Bağlan**: Facebook Login for Business OAuth akışı açar. Sayfa, reklam hesabı ve pixel otomatik keşfedilir; sayfa `subscribed_apps` ile uygulamaya abone edilir ve uygulama webhook aboneliği API ile kurulur.
 - **Token ile Otomatik Kur**: Elinizde sistem kullanıcı tokenı varsa sayfa/reklam hesabı/pixel keşfi, sayfa aboneliği ve webhook kaydı tek tıkla yapılır.
 
-OAuth kullanacaksanız Meta uygulamasında **Facebook Login for Business** ürününü ekleyip **Valid OAuth Redirect URIs** alanına panelde gösterilen adresi yazın. Gerekli izinler: `pages_show_list`, `pages_read_engagement`, `pages_manage_metadata`, `leads_retrieval`, `ads_read`, `business_management`.
+OAuth kullanacaksanız Meta uygulamasında **Facebook Login for Business** ürününü ekleyip **Valid OAuth Redirect URIs** alanına panelde gösterilen adresi yazın. Gerekli izinler: `pages_show_list`, `pages_read_engagement`, `pages_manage_metadata`, `pages_messaging`, `instagram_basic`, `instagram_manage_messages`, `leads_retrieval`, `ads_read`, `business_management`.
 
 ### Arka Plan Senkronizasyonu
 

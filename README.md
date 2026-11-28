@@ -110,6 +110,9 @@ Yönetici panelinde **Entegrasyon & Kampanya** ekranını açın.
   - `https://saatci.asb.web.tr/api/webhooks/meta/instagram`
   - `https://saatci.asb.web.tr/api/webhooks/whatsapp`
 - WhatsApp için Phone Number ID, WABA ID ve Access Token; Messenger için Sayfa ID ve Page Access Token; Instagram için Hesap ID ve Access Token gerekir.
+- Meta App panelinde `page`, `instagram` ve `whatsapp_business_account` nesneleri için `messages` webhook alanı abone edilmelidir. Meta otomatik kurulumu ve **Mesajlar > Kanallar > Webhook Aboneliklerini Yenile** butonu bu abonelikleri kurar.
+- Gerekli izinler: `pages_messaging`, `pages_manage_metadata`, `instagram_basic`, `instagram_manage_messages`, `whatsapp_business_messaging`, `whatsapp_business_management`. Uygulama canlı modda olmalıdır.
+- **Mesajlar > Kanallar > Tanılama**; app aboneliklerini, sayfa/Instagram/WABA bağlantılarını, eksik entegrasyon alanlarını ve son gelen mesaj olaylarını gösterir.
 - Gelen mesajlar **Mesajlar** ekranında tek gelen kutusunda toplanır: kanal, kişi, okunmamış sayısı ve durum (Açık/Beklemede/Kapalı) ile birlikte.
 - Kanallar, panelin **Mesajlar > Kanallar** bölümünden veya entegrasyonlardan otomatik senkronize edilir.
 - İlk mesajda kişi ve (kanal ayarında açıksa) `inbox:{kanal}:{gönderen}` harici kimliğiyle otomatik lead oluşturulur; telefonda eşleşen hasta kaydı varsa bağlanır.

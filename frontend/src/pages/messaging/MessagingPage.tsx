@@ -47,6 +47,8 @@ import {
   MessagingChannel,
   MessagingChannelType,
   MessagingContext,
+  MessagingDiagnostics,
+  MessagingSubscriptionRefresh,
 } from '../../types';
 
 const CONVERSION_LABEL: Record<string, string> = {
@@ -389,6 +391,7 @@ const MessagingInbox: React.FC = () => {
   >(null);
 
   const [channelsOpen, setChannelsOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [channelForm, setChannelForm] = useState({
     type: 'WHATSAPP' as MessagingChannelType,
     name: '',
@@ -757,6 +760,31 @@ const MessagingInbox: React.FC = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['messaging', 'channels'] });
       alert('Kanallar entegrasyonlardan senkronize edildi');
+    },
+    onError: (error) => alert(apiError(error)),
+  });
+
+  const {
+    data: diagnostics,
+    isFetching: diagnosticsLoading,
+    refetch: refetchDiagnostics,
+  } = useQuery({
+    queryKey: ['messaging', 'diagnostics'],
+    enabled: channelsOpen && diagnosticsOpen && isAdmin,
+    queryFn: async () => (await api.get('/messaging/diagnostics')).data.data as MessagingDiagnostics,
+  });
+
+  const subscribeMutation = useMutation({
+    mutationFn: async () =>
+      (await api.post('/messaging/actions/subscribe')).data.data as MessagingSubscriptionRefresh,
+    onSuccess: (data) => {
+      alert(
+        data.ok
+          ? 'Webhook abonelikleri yenilendi.'
+          : `Abonelikler kısmen kuruldu:\n${data.warnings.join('\n')}`
+      );
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'diagnostics'] });
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'channels'] });
     },
     onError: (error) => alert(apiError(error)),
   });
@@ -1438,6 +1466,16 @@ const MessagingInbox: React.FC = () => {
               <Button variant="secondary" onClick={() => setChannelsOpen(false)}>
                 Kapat
               </Button>
+              <Button variant="secondary" onClick={() => setDiagnosticsOpen((value) => !value)}>
+                {diagnosticsOpen ? 'Tanılamayı Gizle' : 'Tanılama'}
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => subscribeMutation.mutate()}
+                disabled={subscribeMutation.isPending}
+              >
+                {subscribeMutation.isPending ? 'Abone ediliyor...' : 'Webhook Aboneliklerini Yenile'}
+              </Button>
               <Button
                 variant="secondary"
                 onClick={() => syncChannelsMutation.mutate()}
@@ -1501,6 +1539,76 @@ const MessagingInbox: React.FC = () => {
               ))
             )}
           </div>
+
+          {diagnosticsOpen && (
+            <div className="mt-4 rounded-lg border border-slate-200 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-slate-700">Tanılama</p>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => refetchDiagnostics()}
+                  disabled={diagnosticsLoading}
+                >
+                  {diagnosticsLoading ? 'Yükleniyor...' : 'Yenile'}
+                </Button>
+              </div>
+              {diagnosticsLoading && !diagnostics ? (
+                <LoadingText />
+              ) : diagnostics ? (
+                <div className="mt-3 space-y-3">
+                  <div className="grid gap-2 md:grid-cols-2">
+                    {diagnostics.checks.map((check) => (
+                      <div key={check.key} className="rounded-lg border border-slate-200 p-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge tone={check.ok ? 'green' : check.level === 'error' ? 'red' : 'amber'}>
+                            {check.ok ? 'OK' : check.level === 'error' ? 'Hata' : 'Uyarı'}
+                          </Badge>
+                          <span className="text-xs font-semibold text-slate-700">{check.label}</span>
+                        </div>
+                        {check.detail && (
+                          <p className="mt-1 break-words text-xs text-slate-500">{check.detail}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  {diagnostics.inboundEvents.length > 0 && (
+                    <div>
+                      <p className="text-xs font-semibold text-slate-700">Son mesaj olayları</p>
+                      <div className="mt-1 space-y-1">
+                        {diagnostics.inboundEvents.map((event) => (
+                          <div
+                            key={event.id}
+                            className="flex flex-wrap items-center gap-2 text-xs text-slate-500"
+                          >
+                            <Badge
+                              tone={
+                                event.status === 'PROCESSED'
+                                  ? 'green'
+                                  : event.status === 'IGNORED'
+                                    ? 'amber'
+                                    : 'red'
+                              }
+                            >
+                              {event.status}
+                            </Badge>
+                            <span>{event.type}</span>
+                            <span>{dateTime(event.createdAt)}</span>
+                            {event.error && <span className="text-red-600">{event.error}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <p className="break-all text-[11px] text-slate-400">
+                    Callback: {diagnostics.app.callbackUrl}
+                  </p>
+                </div>
+              ) : (
+                <p className="mt-2 text-xs text-slate-500">Tanılama verisi yüklenemedi.</p>
+              )}
+            </div>
+          )}
 
           <div className="mt-4 rounded-lg border border-slate-200 p-3">
             <p className="text-sm font-semibold text-slate-700">

@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { IntegrationType } from '@prisma/client';
 import { prisma } from './prisma';
-import { appAccessToken, graphGetAll, graphRequest, graphVersion, normalizeAdAccountId } from './graph';
+import { appAccessToken, GraphApiError, graphGetAll, graphRequest, graphVersion, normalizeAdAccountId } from './graph';
 import { decryptConfig, encryptConfig } from './secrets';
 import { getMetaAdAccounts, getMetaPage, getMetaPages, getMetaPixels, MetaAdAccount, MetaPage, MetaPixel } from './meta';
 
@@ -9,6 +9,9 @@ const DEFAULT_SCOPES = [
   'pages_show_list',
   'pages_read_engagement',
   'pages_manage_metadata',
+  'pages_messaging',
+  'instagram_basic',
+  'instagram_manage_messages',
   'leads_retrieval',
   'ads_read',
   'business_management',
@@ -30,9 +33,21 @@ type AutoSetupResult = {
   pages: { id: string; name?: string }[];
   adAccountId: string | null;
   pixels: { id: string; name?: string }[];
-  webhook: { registered: boolean; callbackUrl: string | null; error?: string };
+  webhook: {
+    registered: boolean;
+    callbackUrl: string | null;
+    error?: string;
+    subscriptions?: WebhookSubscriptionResult[];
+  };
   steps: { key: string; label: string; ok: boolean; detail?: string }[];
   warnings: string[];
+};
+
+export type WebhookSubscriptionResult = {
+  object: string;
+  ok: boolean;
+  fields?: string;
+  error?: string;
 };
 
 type DiagnosticCheck = {
@@ -153,22 +168,83 @@ export async function debugMetaToken(accessToken: string): Promise<MetaTokenInfo
   }
 }
 
+const PAGE_WEBHOOK_FIELDS = [
+  'leadgen,messages,messaging_postbacks,message_reactions',
+  'leadgen,messages',
+  'leadgen',
+];
+const INSTAGRAM_WEBHOOK_FIELDS = [
+  'messages,messaging_postbacks,message_reactions',
+  'messages',
+];
+const WHATSAPP_WEBHOOK_FIELDS = ['messages'];
+
+function isFatalGraphAuthError(error: unknown) {
+  return (
+    error instanceof GraphApiError &&
+    (error.code === 190 || error.code === 102 || error.status === 401)
+  );
+}
+
 export async function subscribeMetaPage(pageId: string, pageToken: string) {
-  try {
-    return await graphRequest({
-      method: 'POST',
-      path: `${pageId}/subscribed_apps`,
-      accessToken: pageToken,
-      body: { subscribed_fields: 'leadgen,messaging' },
-    });
-  } catch {
-    return graphRequest({
-      method: 'POST',
-      path: `${pageId}/subscribed_apps`,
-      accessToken: pageToken,
-      body: { subscribed_fields: 'leadgen' },
-    });
+  let lastError: unknown = null;
+  for (const fields of PAGE_WEBHOOK_FIELDS) {
+    try {
+      return await graphRequest({
+        method: 'POST',
+        path: `${pageId}/subscribed_apps`,
+        accessToken: pageToken,
+        params: { subscribed_fields: fields },
+      });
+    } catch (error) {
+      lastError = error;
+      if (isFatalGraphAuthError(error)) break;
+    }
   }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError || 'Sayfa aboneliği kurulamadı'));
+}
+
+export async function subscribeInstagramAccount(accountId: string, accessToken: string) {
+  let lastError: unknown = null;
+  for (const fields of INSTAGRAM_WEBHOOK_FIELDS) {
+    try {
+      return await graphRequest({
+        method: 'POST',
+        path: `${accountId}/subscribed_apps`,
+        accessToken,
+        params: { subscribed_fields: fields },
+      });
+    } catch (error) {
+      lastError = error;
+      if (isFatalGraphAuthError(error)) break;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError || 'Instagram aboneliği kurulamadı'));
+}
+
+export async function subscribeWhatsAppWaba(wabaId: string, accessToken: string) {
+  return graphRequest({
+    method: 'POST',
+    path: `${wabaId}/subscribed_apps`,
+    accessToken,
+    body: {},
+  });
+}
+
+export async function getInstagramAccountSubscription(accountId: string, accessToken: string) {
+  const payload = await graphRequest<{ data?: any[] }>({
+    path: `${accountId}/subscribed_apps`,
+    accessToken,
+  });
+  return Array.isArray(payload?.data) ? payload.data : [];
+}
+
+export async function getWhatsAppWabaSubscription(wabaId: string, accessToken: string) {
+  const payload = await graphRequest<{ data?: any[] }>({
+    path: `${wabaId}/subscribed_apps`,
+    accessToken,
+  });
+  return Array.isArray(payload?.data) ? payload.data : [];
 }
 
 export async function getMetaPageSubscription(pageId: string, accessToken: string) {
@@ -189,36 +265,107 @@ export async function getMetaAppSubscriptions() {
   });
 }
 
-export async function registerMetaWebhook() {
-  const settings = metaOAuthSettings();
-  const appToken = appAccessToken();
-  if (!settings.configured || !appToken) {
-    throw new Error('META_APP_ID ve META_APP_SECRET tanımlanmalıdır');
-  }
-  const callbackUrl = `${settings.publicUrl}/api/webhooks/meta`;
+async function registerAppWebhookObject(params: {
+  appId: string;
+  appToken: string;
+  callbackUrl: string;
+  verifyToken: string;
+  object: string;
+  fieldCandidates: string[];
+}): Promise<WebhookSubscriptionResult> {
   let lastError: unknown = null;
-
-  for (const fields of ['leadgen,messaging', 'leadgen']) {
+  for (const fields of params.fieldCandidates) {
     try {
       await graphRequest({
         method: 'POST',
-        path: `${settings.appId}/subscriptions`,
-        accessToken: appToken,
+        path: `${params.appId}/subscriptions`,
+        accessToken: params.appToken,
         body: {
-          object: 'page',
-          callback_url: callbackUrl,
+          object: params.object,
+          callback_url: params.callbackUrl,
           fields,
-          verify_token: settings.verifyToken,
+          verify_token: params.verifyToken,
         },
       });
-      return { callbackUrl, verifyToken: settings.verifyToken, fields };
+      return { object: params.object, ok: true, fields };
     } catch (error) {
       lastError = error;
-      if (fields === 'leadgen') break;
+      if (isFatalGraphAuthError(error)) break;
     }
   }
+  return {
+    object: params.object,
+    ok: false,
+    error: lastError instanceof Error ? lastError.message : String(lastError || 'Abonelik kurulamadı'),
+  };
+}
 
-  throw lastError instanceof Error ? lastError : new Error(String(lastError || 'Webhook aboneliği kurulamadı'));
+export async function registerMessagingWebhookObjects(): Promise<{
+  callbackUrl: string;
+  verifyToken: string;
+  subscriptions: WebhookSubscriptionResult[];
+}> {
+  const settings = metaOAuthSettings();
+  const appToken = appAccessToken();
+  const callbackUrl = `${settings.publicUrl}/api/webhooks/meta`;
+  if (!settings.appId || !appToken) {
+    return {
+      callbackUrl,
+      verifyToken: settings.verifyToken,
+      subscriptions: [
+        { object: 'page', ok: false, error: 'META_APP_ID ve META_APP_SECRET tanımlanmalıdır' },
+        { object: 'instagram', ok: false, error: 'META_APP_ID ve META_APP_SECRET tanımlanmalıdır' },
+        {
+          object: 'whatsapp_business_account',
+          ok: false,
+          error: 'META_APP_ID ve META_APP_SECRET tanımlanmalıdır',
+        },
+      ],
+    };
+  }
+
+  const [page, instagram, whatsapp] = await Promise.all([
+    registerAppWebhookObject({
+      appId: settings.appId,
+      appToken,
+      callbackUrl,
+      verifyToken: settings.verifyToken,
+      object: 'page',
+      fieldCandidates: PAGE_WEBHOOK_FIELDS,
+    }),
+    registerAppWebhookObject({
+      appId: settings.appId,
+      appToken,
+      callbackUrl,
+      verifyToken: settings.verifyToken,
+      object: 'instagram',
+      fieldCandidates: INSTAGRAM_WEBHOOK_FIELDS,
+    }),
+    registerAppWebhookObject({
+      appId: settings.appId,
+      appToken,
+      callbackUrl,
+      verifyToken: settings.verifyToken,
+      object: 'whatsapp_business_account',
+      fieldCandidates: WHATSAPP_WEBHOOK_FIELDS,
+    }),
+  ]);
+
+  return { callbackUrl, verifyToken: settings.verifyToken, subscriptions: [page, instagram, whatsapp] };
+}
+
+export async function registerMetaWebhook() {
+  const registered = await registerMessagingWebhookObjects();
+  const page = registered.subscriptions.find((row) => row.object === 'page');
+  if (!page?.ok) {
+    throw new Error(page?.error || 'Page webhook aboneliği kurulamadı');
+  }
+  return {
+    callbackUrl: registered.callbackUrl,
+    verifyToken: registered.verifyToken,
+    fields: page.fields || '',
+    subscriptions: registered.subscriptions,
+  };
 }
 
 async function upsertIntegration(type: IntegrationType, name: string, config: Record<string, unknown>) {
@@ -336,15 +483,55 @@ export async function connectMetaAssets(params: {
   });
 
   let webhook: AutoSetupResult['webhook'] = { registered: false, callbackUrl: null };
-  try {
-    const registered = await registerMetaWebhook();
-    webhook = { registered: true, callbackUrl: registered.callbackUrl };
-    steps.push({ key: 'app_webhook', label: 'Uygulama webhook aboneliği kuruldu', ok: true, detail: registered.callbackUrl });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    webhook = { registered: false, callbackUrl: `${settings.publicUrl}/api/webhooks/meta`, error: message };
+  const registered = await registerMessagingWebhookObjects();
+  const pageSubscription = registered.subscriptions.find((row) => row.object === 'page');
+  if (pageSubscription?.ok) {
+    const pageFields = (pageSubscription.fields || '').split(',').map((field) => field.trim());
+    if (!pageFields.includes('messages')) {
+      warnings.push(
+        `Page webhook aboneliğinde messages alanı yok (${pageSubscription.fields || '-'}); Messenger mesajları gelmeyebilir`
+      );
+    }
+    webhook = {
+      registered: true,
+      callbackUrl: registered.callbackUrl,
+      subscriptions: registered.subscriptions,
+    };
+    steps.push({
+      key: 'app_webhook',
+      label: 'Uygulama webhook aboneliği kuruldu',
+      ok: true,
+      detail: `${registered.callbackUrl} (${pageSubscription.fields})`,
+    });
+  } else {
+    const message = pageSubscription?.error || 'Page webhook aboneliği kurulamadı';
+    webhook = {
+      registered: false,
+      callbackUrl: registered.callbackUrl,
+      error: message,
+      subscriptions: registered.subscriptions,
+    };
     warnings.push(`Webhook aboneliği kurulamadı: ${message}`);
     steps.push({ key: 'app_webhook', label: 'Uygulama webhook aboneliği kurulamadı', ok: false, detail: message });
+  }
+
+  for (const subscription of registered.subscriptions) {
+    if (subscription.object === 'page') continue;
+    const label =
+      subscription.object === 'instagram'
+        ? 'Instagram webhook aboneliği'
+        : subscription.object === 'whatsapp_business_account'
+          ? 'WhatsApp webhook aboneliği'
+          : `${subscription.object} webhook aboneliği`;
+    steps.push({
+      key: `app_webhook_${subscription.object}`,
+      label,
+      ok: subscription.ok,
+      detail: subscription.ok ? subscription.fields : subscription.error,
+    });
+    if (!subscription.ok) {
+      warnings.push(`${label} kurulamadı: ${subscription.error || 'bilinmeyen hata'}`);
+    }
   }
 
   const prefix = params.namePrefix?.trim();
@@ -403,6 +590,47 @@ export async function connectMetaAssets(params: {
       connectionMethod: 'auto',
       connectionUserId: params.userId || null,
     });
+
+    const instagramAccount = page.instagram_business_account;
+    if (instagramAccount?.id) {
+      const instagramLabel = instagramAccount.username ? `@${instagramAccount.username}` : instagramAccount.id;
+      await upsertIntegration(
+        IntegrationType.INSTAGRAM_DM,
+        `${prefix ? `${prefix} - ` : ''}Instagram DM - ${instagramLabel}`,
+        {
+          accountId: instagramAccount.id,
+          username: instagramAccount.username || null,
+          pageId: page.id,
+          pageName: page.name,
+          accessToken: pageToken,
+          pageAccessToken: pageToken,
+          verifyToken: settings.verifyToken,
+          tokenExpiresAt: expiresAt,
+          connectedAt,
+          connectionMethod: 'auto',
+          connectionUserId: params.userId || null,
+        }
+      );
+      try {
+        await subscribeInstagramAccount(instagramAccount.id, pageToken);
+        steps.push({
+          key: `instagram_subscribe_${instagramAccount.id}`,
+          label: `${instagramLabel} Instagram hesabı uygulamaya abone edildi`,
+          ok: true,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        warnings.push(`${instagramLabel} Instagram hesabı abone edilemedi: ${message}`);
+        steps.push({
+          key: `instagram_subscribe_${instagramAccount.id}`,
+          label: `${instagramLabel} Instagram hesabı abone edilemedi`,
+          ok: false,
+          detail: message,
+        });
+      }
+    } else {
+      warnings.push(`${pageLabel} sayfasına bağlı Instagram profesyonel hesabı bulunamadı`);
+    }
   }
 
   const selectedPixels = pixels.slice(0, 1);

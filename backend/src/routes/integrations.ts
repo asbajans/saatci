@@ -15,6 +15,9 @@ import {
   signMetaOAuthState,
   verifyMetaOAuthState,
 } from '../lib/metaConnect';
+import { refreshMessagingSubscriptions } from '../lib/messagingSetup';
+
+const MESSAGING_INTEGRATION_TYPES = ['META_MESSENGER', 'INSTAGRAM_DM', 'WHATSAPP'];
 
 const router = Router();
 
@@ -231,7 +234,12 @@ router.post(
         config: encryptConfig(config),
       },
     });
-    res.status(201).json({ success: true, data: serializeIntegration(integration) });
+    let warnings: string[] = [];
+    if (MESSAGING_INTEGRATION_TYPES.includes(integration.type)) {
+      const setup = await refreshMessagingSubscriptions();
+      warnings = setup.warnings;
+    }
+    res.status(201).json({ success: true, data: serializeIntegration(integration), warnings });
   })
 );
 
@@ -270,7 +278,12 @@ router.patch(
         ...(data.config ? { config: encryptConfig(nextConfig) } : {}),
       },
     });
-    res.json({ success: true, data: serializeIntegration(integration) });
+    let warnings: string[] = [];
+    if (MESSAGING_INTEGRATION_TYPES.includes(integration.type)) {
+      const setup = await refreshMessagingSubscriptions();
+      warnings = setup.warnings;
+    }
+    res.json({ success: true, data: serializeIntegration(integration), warnings });
   })
 );
 
