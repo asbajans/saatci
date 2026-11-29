@@ -85,12 +85,15 @@ export async function ensureMessagingChannel(
   type: MessagingChannelType,
   externalId: string
 ): Promise<MessagingChannel | null> {
-  const normalizedExternalId = String(externalId || '').trim();
-  if (!normalizedExternalId) return null;
+  let normalizedExternalId = String(externalId || '').trim();
+  const findExisting = (id: string) =>
+    id
+      ? prisma.messagingChannel.findUnique({
+          where: { type_externalId: { type, externalId: id } },
+        })
+      : Promise.resolve(null);
 
-  const existing = await prisma.messagingChannel.findUnique({
-    where: { type_externalId: { type, externalId: normalizedExternalId } },
-  });
+  const existing = await findExisting(normalizedExternalId);
   if (existing) return existing;
 
   const integrationType = integrationTypeFromChannel(type);
@@ -120,7 +123,18 @@ export async function ensureMessagingChannel(
       }
     }
   }
-  if (!selected) return null;
+  if (!selected && integrations.length === 1) {
+    const config = configForIntegration(integrations[0]);
+    const configuredId = integrationExternalId(type, config);
+    if (configuredId) {
+      selected = integrations[0];
+      selectedConfig = config;
+      normalizedExternalId = configuredId;
+      const configuredChannel = await findExisting(normalizedExternalId);
+      if (configuredChannel) return configuredChannel;
+    }
+  }
+  if (!selected || !normalizedExternalId) return null;
 
   const fallbackName = MESSAGING_CHANNEL_LABELS[type];
   return prisma.messagingChannel
@@ -143,9 +157,7 @@ export async function ensureMessagingChannel(
     })
     .catch(async (error) => {
       console.error('[messaging] kanal oluşturulamadı', error);
-      return prisma.messagingChannel.findUnique({
-        where: { type_externalId: { type, externalId: normalizedExternalId } },
-      });
+      return findExisting(normalizedExternalId);
     });
 }
 

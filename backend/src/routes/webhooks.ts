@@ -90,7 +90,7 @@ async function validVerifyToken(token: string) {
 }
 
 function verifySignature(req: Request) {
-  const appSecret = process.env.META_APP_SECRET;
+  const appSecret = process.env.META_APP_SECRET?.trim();
   if (!appSecret) return true;
   const signature = req.headers['x-hub-signature-256'];
   const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
@@ -337,6 +337,12 @@ function whatsappContent(message: any) {
   return { body: `[${type}]`, kind: type.toUpperCase(), mediaUrl: null };
 }
 
+function metaTimestamp(value: unknown) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return new Date();
+  return new Date(numeric < 1_000_000_000_000 ? numeric * 1000 : numeric);
+}
+
 async function processMessaging(body: any, type: 'META_MESSENGER' | 'INSTAGRAM_DM') {
   if (!isMessagingEnabled()) {
     await logInbound(type, null, body, {
@@ -370,30 +376,40 @@ async function processMessaging(body: any, type: 'META_MESSENGER' | 'INSTAGRAM_D
       const isEcho = Boolean(item?.message?.is_echo);
       const senderId = String(isEcho ? item?.recipient?.id || '' : item?.sender?.id || '');
       if (!senderId) continue;
+      const messageChannelExternalId =
+        !isEcho && String(item?.recipient?.id || '').trim()
+          ? String(item.recipient.id)
+          : channelExternalId;
 
       const content = messagingContent(item.message);
-      const result = await ingestMessage({
-        channelType,
-        channelExternalId,
-        senderId,
-        externalId: messageId,
-        direction: isEcho ? 'OUTBOUND' : 'INBOUND',
-        kind: content.kind,
-        body: content.body,
-        mediaUrl: content.mediaUrl,
-        timestamp: item?.timestamp ? new Date(Number(item.timestamp)) : new Date(),
-        rawPayload: item,
-      });
+      try {
+        const result = await ingestMessage({
+          channelType,
+          channelExternalId: messageChannelExternalId,
+          senderId,
+          externalId: messageId,
+          direction: isEcho ? 'OUTBOUND' : 'INBOUND',
+          kind: content.kind,
+          body: content.body,
+          mediaUrl: content.mediaUrl,
+          timestamp: metaTimestamp(item?.timestamp),
+          rawPayload: item,
+        });
 
-      await logInbound(type, messageId, body, {
-        status: result ? (result.duplicate ? 'IGNORED' : 'PROCESSED') : 'IGNORED',
-        error: result
-          ? result.duplicate
-            ? 'Mükerrer mesaj'
-            : undefined
-          : 'Mesaj kaydedilemedi; kanal yapılandırması veya modül durumunu kontrol edin',
-        leadId: result?.lead?.id,
-      });
+        await logInbound(type, messageId, body, {
+          status: result ? (result.duplicate ? 'IGNORED' : 'PROCESSED') : 'IGNORED',
+          error: result
+            ? result.duplicate
+              ? 'Mükerrer mesaj'
+              : undefined
+            : `Mesaj kaydedilemedi; kanal bulunamadı/pasif (${messageChannelExternalId || 'kanal kimliği yok'}) veya gönderen kimliği eksik`,
+          leadId: result?.lead?.id,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error('[webhooks] mesaj işlenemedi', error);
+        await logInbound(type, messageId, body, { status: 'FAILED', error: message });
+      }
     }
   }
 }
@@ -424,29 +440,38 @@ async function processWhatsApp(body: any) {
 
         const contact = contacts.find((c: any) => String(c?.wa_id || '') === senderId);
         const content = whatsappContent(message);
-        const result = await ingestMessage({
-          channelType: 'WHATSAPP',
-          channelExternalId,
-          senderId,
-          senderName: contact?.profile?.name || null,
-          externalId: messageId,
-          direction: 'INBOUND',
-          kind: content.kind,
-          body: content.body,
-          mediaUrl: content.mediaUrl,
-          timestamp: message?.timestamp ? new Date(Number(message.timestamp) * 1000) : new Date(),
-          rawPayload: message,
-        });
+        try {
+          const result = await ingestMessage({
+            channelType: 'WHATSAPP',
+            channelExternalId,
+            senderId,
+            senderName: contact?.profile?.name || null,
+            externalId: messageId,
+            direction: 'INBOUND',
+            kind: content.kind,
+            body: content.body,
+            mediaUrl: content.mediaUrl,
+            timestamp: metaTimestamp(message?.timestamp),
+            rawPayload: message,
+          });
 
-        await logInbound('WHATSAPP', messageId, body, {
-          status: result ? (result.duplicate ? 'IGNORED' : 'PROCESSED') : 'IGNORED',
-          error: result
-            ? result.duplicate
-              ? 'Mükerrer mesaj'
-              : undefined
-            : 'Mesaj kaydedilemedi; kanal yapılandırması veya modül durumunu kontrol edin',
-          leadId: result?.lead?.id,
-        });
+          await logInbound('WHATSAPP', messageId, body, {
+            status: result ? (result.duplicate ? 'IGNORED' : 'PROCESSED') : 'IGNORED',
+            error: result
+              ? result.duplicate
+                ? 'Mükerrer mesaj'
+                : undefined
+              : `Mesaj kaydedilemedi; kanal bulunamadı/pasif (${channelExternalId || 'kanal kimliği yok'}) veya gönderen kimliği eksik`,
+            leadId: result?.lead?.id,
+          });
+        } catch (error) {
+          const messageText = error instanceof Error ? error.message : String(error);
+          console.error('[webhooks] WhatsApp mesajı işlenemedi', error);
+          await logInbound('WHATSAPP', messageId, body, {
+            status: 'FAILED',
+            error: messageText,
+          });
+        }
       }
 
       for (const status of statuses) {
@@ -474,7 +499,72 @@ function processInBackground(task: Promise<unknown>) {
   });
 }
 
+async function sampleMessagingObject(
+  recipientId: string
+): Promise<{ object: 'page' | 'instagram'; externalId: string } | null> {
+  const integrations = await prisma.integration.findMany({
+    where: { type: { in: ['META_MESSENGER', 'INSTAGRAM_DM'] as any }, isActive: true },
+    orderBy: { createdAt: 'desc' },
+  });
+  for (const integration of integrations) {
+    const config = decryptConfig(integration.config);
+    const id = integration.type === 'INSTAGRAM_DM' ? config.accountId : config.pageId;
+    if (id && String(id) === recipientId) {
+      return {
+        object: integration.type === 'INSTAGRAM_DM' ? 'instagram' : 'page',
+        externalId: String(id),
+      };
+    }
+  }
+  const fallback =
+    integrations.find((row) => row.type === 'META_MESSENGER') ||
+    integrations.find((row) => row.type === 'INSTAGRAM_DM');
+  if (!fallback) return null;
+  const config = decryptConfig(fallback.config);
+  const externalId =
+    fallback.type === 'INSTAGRAM_DM' ? String(config.accountId || '') : String(config.pageId || '');
+  if (!externalId) return null;
+  return {
+    object: fallback.type === 'INSTAGRAM_DM' ? 'instagram' : 'page',
+    externalId,
+  };
+}
+
 async function routeMetaWebhook(body: any) {
+  const sample = body?.sample;
+  if (sample && String(sample.field || '') === 'messages' && sample.value) {
+    const value = sample.value;
+    if (value && typeof value === 'object') {
+      value.timestamp = Date.now();
+    }
+    if (value?.metadata?.phone_number_id && Array.isArray(value.messages)) {
+      for (const message of value.messages) {
+        if (message && typeof message === 'object') {
+          message.timestamp = Math.floor(Date.now() / 1000);
+        }
+      }
+      await processWhatsApp({
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            id: String(value.metadata.phone_number_id),
+            changes: [{ field: 'messages', value }],
+          },
+        ],
+      });
+      return;
+    }
+    const recipientId = String(value?.recipient?.id || '');
+    const resolved = await sampleMessagingObject(recipientId);
+    if (resolved) {
+      await processMessaging(
+        { object: resolved.object, entry: [{ id: resolved.externalId, messaging: [value] }] },
+        resolved.object === 'instagram' ? 'INSTAGRAM_DM' : 'META_MESSENGER'
+      );
+      return;
+    }
+  }
+
   const object = String(body?.object || '');
   const entries = Array.isArray(body?.entry) ? body.entry : [];
 
@@ -510,42 +600,42 @@ async function routeMetaWebhook(body: any) {
   });
 }
 
+function rejectSignature(req: Request, res: Response) {
+  processInBackground(
+    logInbound('META_SIGNATURE', null, req.body, {
+      status: 'FAILED',
+      error: 'X-Hub-Signature-256 doğrulanamadı; META_APP_SECRET ve ham gövdeyi kontrol edin',
+    })
+  );
+  return res.status(403).json({ success: false, message: 'Meta imzası doğrulanamadı' });
+}
+
 router.post('/meta', (req: Request, res: Response) => {
-  if (!verifySignature(req)) {
-    return res.status(403).json({ success: false, message: 'Meta imzası doğrulanamadı' });
-  }
+  if (!verifySignature(req)) return rejectSignature(req, res);
   res.sendStatus(200);
   processInBackground(routeMetaWebhook(req.body));
 });
 
 router.post('/meta/leadads', (req: Request, res: Response) => {
-  if (!verifySignature(req)) {
-    return res.status(403).json({ success: false, message: 'Meta imzası doğrulanamadı' });
-  }
+  if (!verifySignature(req)) return rejectSignature(req, res);
   res.sendStatus(200);
   processInBackground(processLeadAds(req.body));
 });
 
 router.post('/meta/messenger', (req: Request, res: Response) => {
-  if (!verifySignature(req)) {
-    return res.status(403).json({ success: false, message: 'Meta imzası doğrulanamadı' });
-  }
+  if (!verifySignature(req)) return rejectSignature(req, res);
   res.sendStatus(200);
   processInBackground(processMessaging(req.body, 'META_MESSENGER'));
 });
 
 router.post('/meta/instagram', (req: Request, res: Response) => {
-  if (!verifySignature(req)) {
-    return res.status(403).json({ success: false, message: 'Meta imzası doğrulanamadı' });
-  }
+  if (!verifySignature(req)) return rejectSignature(req, res);
   res.sendStatus(200);
   processInBackground(processMessaging(req.body, 'INSTAGRAM_DM'));
 });
 
 router.post('/whatsapp', (req: Request, res: Response) => {
-  if (!verifySignature(req)) {
-    return res.status(403).json({ success: false, message: 'Meta imzası doğrulanamadı' });
-  }
+  if (!verifySignature(req)) return rejectSignature(req, res);
   res.sendStatus(200);
   processInBackground(processWhatsApp(req.body));
 });

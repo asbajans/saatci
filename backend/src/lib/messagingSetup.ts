@@ -3,6 +3,7 @@ import { prisma } from './prisma';
 import { decryptConfig } from './secrets';
 import { isMessagingEnabled } from './messaging';
 import {
+  debugMetaToken,
   getInstagramAccountSubscription,
   getMetaAppSubscriptions,
   getMetaPageSubscription,
@@ -337,6 +338,38 @@ export async function diagnoseMessaging() {
 
   for (const integration of integrations.filter((row) => row.isActive)) {
     const config = readConfig(integration.config);
+    const token = credential(config, ['pageAccessToken', 'accessToken']);
+    if (token) {
+      const tokenInfo = await debugMetaToken(token);
+      const scopes = Array.isArray(tokenInfo.scopes) ? tokenInfo.scopes : [];
+      if (!tokenInfo.is_valid) {
+        checks.push({
+          key: `token_valid_${integration.id}`,
+          label: `${integration.name} token durumu`,
+          ok: false,
+          level: 'error',
+          detail: 'Token geçersiz veya süresi dolmuş',
+        });
+      } else if (scopes.length > 0) {
+        const required =
+          integration.type === IntegrationType.META_MESSENGER
+            ? ['pages_messaging']
+            : integration.type === IntegrationType.INSTAGRAM_DM
+              ? ['instagram_basic', 'instagram_manage_messages']
+              : [];
+        const missingScopes = required.filter((scope) => !scopes.includes(scope));
+        checks.push({
+          key: `token_scopes_${integration.id}`,
+          label: `${integration.name} token izinleri`,
+          ok: missingScopes.length === 0,
+          level: missingScopes.length === 0 ? 'info' : 'error',
+          detail:
+            missingScopes.length > 0
+              ? `Eksik izinler: ${missingScopes.join(', ')}`
+              : `Gerekli izinler mevcut: ${required.join(', ')}`,
+        });
+      }
+    }
     try {
       if (integration.type === IntegrationType.META_MESSENGER) {
         const pageId = text(config.pageId);
@@ -390,19 +423,27 @@ export async function diagnoseMessaging() {
   }
 
   const inboundEvents = await prisma.inboundEvent.findMany({
-    where: { type: { in: ['WHATSAPP', 'META_MESSENGER', 'INSTAGRAM_DM'] } },
+    where: {
+      type: { in: ['WHATSAPP', 'META_MESSENGER', 'INSTAGRAM_DM', 'META_PAGE', 'META_UNKNOWN', 'META_SIGNATURE'] },
+    },
     orderBy: { createdAt: 'desc' },
     take: 10,
     select: { id: true, type: true, status: true, error: true, createdAt: true, externalId: true },
   });
+  const processedEvents = inboundEvents.filter((row) => row.status === 'PROCESSED').length;
+  const ignoredEvents = inboundEvents.filter((row) => row.status === 'IGNORED').length;
+  const failedEvents = inboundEvents.filter((row) => row.status === 'FAILED').length;
+  const latestError = inboundEvents.find((row) => row.status === 'FAILED' && row.error)?.error;
   checks.push({
     key: 'inbound_events',
     label: 'Son mesaj olayları',
-    ok: inboundEvents.length > 0,
-    level: inboundEvents.length > 0 ? 'info' : 'warning',
+    ok: processedEvents > 0,
+    level: processedEvents > 0 ? 'info' : inboundEvents.length > 0 ? 'error' : 'warning',
     detail:
       inboundEvents.length > 0
-        ? `${inboundEvents.length} son kayıt (${inboundEvents.filter((row) => row.status === 'PROCESSED').length} işlendi)`
+        ? `${processedEvents} işlendi · ${ignoredEvents} yok sayıldı · ${failedEvents} hata${
+            latestError ? ` · Son hata: ${latestError}` : ''
+          }`
         : 'Hiç mesaj olayı yok; webhook Meta tarafından gönderilmiyor olabilir',
   });
 
