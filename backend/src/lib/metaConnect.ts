@@ -204,6 +204,15 @@ export async function subscribeMetaPage(pageId: string, pageToken: string) {
   throw lastError instanceof Error ? lastError : new Error(String(lastError || 'Sayfa aboneliği kurulamadı'));
 }
 
+export async function subscribeMetaPageFields(pageId: string, pageToken: string, fields: string) {
+  return graphRequest({
+    method: 'POST',
+    path: `${pageId}/subscribed_apps`,
+    accessToken: pageToken,
+    params: { subscribed_fields: fields },
+  });
+}
+
 export async function subscribeInstagramAccount(accountId: string, accessToken: string) {
   let lastError: unknown = null;
   for (const fields of INSTAGRAM_WEBHOOK_FIELDS) {

@@ -12,6 +12,7 @@ import {
   registerMessagingWebhookObjects,
   subscribeInstagramAccount,
   subscribeMetaPage,
+  subscribeMetaPageFields,
   subscribeWhatsAppWaba,
 } from './metaConnect';
 
@@ -129,7 +130,39 @@ export async function refreshMessagingSubscriptions() {
       }
       try {
         await subscribeMetaPage(pageId, token);
-        actions.push({ key: `page_${integration.id}`, label, ok: true, detail: `Sayfa ${pageId}` });
+        let rows = await getMetaPageSubscription(pageId, token);
+        let pageApp = rows.find((row) => text(row?.app_id || row?.id) === settings.appId);
+        let subscribedFields = fieldNames(pageApp?.subscribed_fields);
+        let hasMessages = subscribedFields.includes('messages');
+        let retryError = '';
+        if (!hasMessages) {
+          try {
+            await subscribeMetaPageFields(pageId, token, 'messages,leadgen');
+            rows = await getMetaPageSubscription(pageId, token);
+            pageApp = rows.find((row) => text(row?.app_id || row?.id) === settings.appId);
+            subscribedFields = fieldNames(pageApp?.subscribed_fields);
+            hasMessages = subscribedFields.includes('messages');
+          } catch (error) {
+            retryError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        actions.push({
+          key: `page_${integration.id}`,
+          label,
+          ok: hasMessages,
+          detail: hasMessages
+            ? `Sayfa ${pageId} · messages abone`
+            : `Sayfa ${pageId} abone ancak messages alanı yok (${subscribedFields.join(', ') || '-'})${
+                retryError ? ` · messages aboneliği: ${retryError}` : ''
+              }`,
+        });
+        if (!hasMessages) {
+          warnings.push(
+            `${label}: sayfa aboneliğinde messages alanı yok (${subscribedFields.join(', ') || '-'})${
+              retryError ? `; messages aboneliği: ${retryError}` : ''
+            }`
+          );
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         actions.push({ key: `page_${integration.id}`, label, ok: false, detail: message });
@@ -243,7 +276,8 @@ export async function diagnoseMessaging() {
       const names = fieldNames(subscription?.fields);
       const callback = text(subscription?.callback_url);
       const callbackOk = callback === `${settings.publicUrl}/api/webhooks/meta`;
-      const ok = Boolean(subscription) && names.includes('messages') && callbackOk;
+      const active = subscription?.active !== false;
+      const ok = Boolean(subscription) && names.includes('messages') && callbackOk && active;
       checks.push({
         key: `app_subscription_${object}`,
         label: `App aboneliği: ${object}`,
@@ -252,7 +286,7 @@ export async function diagnoseMessaging() {
         detail: subscription
           ? `Alanlar: ${names.join(', ') || '-'} · Callback: ${callback || '-'}${
               callbackOk ? '' : ' (PUBLIC_APP_URL ile eşleşmiyor)'
-            }`
+            }${active ? '' : ' · Abonelik pasif'}`
           : 'Abonelik yok',
       });
     }
@@ -376,13 +410,22 @@ export async function diagnoseMessaging() {
         const token = credential(config, ['pageAccessToken', 'accessToken']);
         if (!pageId || !token) continue;
         const rows = await getMetaPageSubscription(pageId, token);
-        const ok = subscriptionHasApp(rows, settings.appId);
+        const pageApp = rows.find((row) => text(row?.app_id || row?.id) === settings.appId);
+        const subscribedFields = fieldNames(pageApp?.subscribed_fields);
+        const hasMessages = subscribedFields.includes('messages');
+        const ok = Boolean(pageApp) && hasMessages;
         checks.push({
           key: `live_page_${integration.id}`,
           label: `${integration.name} sayfa-app bağlantısı`,
           ok,
           level: ok ? 'info' : 'error',
-          detail: ok ? `App ${settings.appId} sayfaya bağlı` : `App ${settings.appId} sayfaya bağlı değil`,
+          detail: pageApp
+            ? hasMessages
+              ? `App ${settings.appId} sayfaya bağlı · messages abone`
+              : `App ${settings.appId} sayfaya bağlı ancak messages yok: ${
+                  subscribedFields.join(', ') || '-'
+                }`
+            : `App ${settings.appId} sayfaya bağlı değil`,
         });
       } else if (integration.type === IntegrationType.INSTAGRAM_DM) {
         const accountId = text(config.accountId);
