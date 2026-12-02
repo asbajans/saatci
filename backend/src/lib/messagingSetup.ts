@@ -182,7 +182,28 @@ export async function refreshMessagingSubscriptions() {
       }
       try {
         await subscribeInstagramAccount(accountId, token);
-        actions.push({ key: `instagram_${integration.id}`, label, ok: true, detail: `Hesap ${accountId}` });
+        const rows = await getInstagramAccountSubscription(accountId, token);
+        const igApp = rows.find((row) => text(row?.app_id || row?.id) === settings.appId);
+        const subscribedFields = fieldNames(igApp?.subscribed_fields);
+        const hasMessages = subscribedFields.length === 0 || subscribedFields.includes('messages');
+        const ok = Boolean(igApp) && hasMessages;
+        actions.push({
+          key: `instagram_${integration.id}`,
+          label,
+          ok,
+          detail: igApp
+            ? `Hesap ${accountId}${
+                subscribedFields.length ? ` · ${subscribedFields.join(', ')}` : ' · app abone'
+              }`
+            : `Hesap ${accountId} · app aboneliği görünmüyor`,
+        });
+        if (!ok) {
+          warnings.push(
+            igApp
+              ? `${label}: messages alanı abone değil (${subscribedFields.join(', ') || '-'})`
+              : `${label}: app hesaba abone görünmüyor`
+          );
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         actions.push({ key: `instagram_${integration.id}`, label, ok: false, detail: message });
@@ -432,13 +453,22 @@ export async function diagnoseMessaging() {
         const token = credential(config, ['pageAccessToken', 'accessToken']);
         if (!accountId || !token) continue;
         const rows = await getInstagramAccountSubscription(accountId, token);
-        const ok = subscriptionHasApp(rows, settings.appId);
+        const igApp = rows.find((row) => text(row?.app_id || row?.id) === settings.appId);
+        const subscribedFields = fieldNames(igApp?.subscribed_fields);
+        const hasMessages = subscribedFields.length === 0 || subscribedFields.includes('messages');
+        const ok = Boolean(igApp) && hasMessages;
         checks.push({
           key: `live_instagram_${integration.id}`,
           label: `${integration.name} Instagram-app bağlantısı`,
           ok,
           level: ok ? 'info' : 'error',
-          detail: ok ? `App ${settings.appId} hesaba bağlı` : `App ${settings.appId} hesaba bağlı değil`,
+          detail: igApp
+            ? subscribedFields.length
+              ? `App ${settings.appId} hesaba bağlı · ${subscribedFields.join(', ')}${
+                  hasMessages ? '' : ' · messages yok'
+                }`
+              : `App ${settings.appId} hesaba bağlı`
+            : `App ${settings.appId} hesaba bağlı değil`,
         });
       } else if (integration.type === IntegrationType.WHATSAPP) {
         const wabaId = text(config.wabaId);
@@ -489,6 +519,30 @@ export async function diagnoseMessaging() {
           }`
         : 'Hiç mesaj olayı yok; webhook Meta tarafından gönderilmiyor olabilir',
   });
+
+  const activeTypes = new Set(integrations.filter((row) => row.isActive).map((row) => row.type));
+  for (const [type, label] of [
+    ['META_MESSENGER', 'Messenger'],
+    ['INSTAGRAM_DM', 'Instagram'],
+    ['WHATSAPP', 'WhatsApp'],
+  ] as const) {
+    if (!activeTypes.has(type as IntegrationType)) continue;
+    const last = await prisma.inboundEvent.findFirst({
+      where: { type },
+      orderBy: { createdAt: 'desc' },
+      select: { status: true, error: true, createdAt: true },
+    });
+    const ok = last?.status === 'PROCESSED';
+    checks.push({
+      key: `inbound_${type}`,
+      label: `${label} son gelen olay`,
+      ok,
+      level: ok ? 'info' : last ? 'error' : 'warning',
+      detail: last
+        ? `${last.status} · ${last.createdAt.toISOString()}${last.error ? ` · ${last.error}` : ''}`
+        : 'Hiç olay yok; Meta bu kanal için webhook göndermiyor',
+    });
+  }
 
   const lastInbound = await prisma.message.findFirst({
     where: { direction: 'INBOUND' },

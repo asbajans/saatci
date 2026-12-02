@@ -10,7 +10,7 @@ import {
 } from '@prisma/client';
 import { prisma } from './prisma';
 import { decryptConfig } from './secrets';
-import { graphRequest } from './graph';
+import { GraphApiError, graphRequest } from './graph';
 import { recordLeadCreated } from './tracking';
 
 export const MESSAGING_CHANNEL_LABELS: Record<MessagingChannelType, string> = {
@@ -163,55 +163,58 @@ export async function ensureMessagingChannel(
 
 type ChannelCredentials = {
   accessToken: string;
+  tokens: string[];
   externalId: string;
   config: Record<string, any>;
   integrationId: string | null;
 };
 
 export async function resolveChannelCredentials(channel: MessagingChannel): Promise<ChannelCredentials> {
-  let integration = null as { id: string; config: Prisma.JsonValue | null; name: string } | null;
-  if (channel.integrationId) {
-    integration = await prisma.integration.findUnique({
-      where: { id: channel.integrationId },
-      select: { id: true, config: true, name: true },
-    });
-  }
-  if (!integration) {
-    const integrationType = integrationTypeFromChannel(channel.type);
-    const rows = await prisma.integration.findMany({
-      where: { type: integrationType as any, isActive: true },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true, config: true, name: true },
-    });
-    for (const row of rows) {
-      const config = configForIntegration(row);
-      if (integrationExternalId(channel.type, config) === channel.externalId) {
-        integration = row;
-        break;
-      }
+  const integrationType = integrationTypeFromChannel(channel.type);
+  const rows = await prisma.integration.findMany({
+    where: { type: integrationType as any, isActive: true },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true, config: true, name: true },
+  });
+  const linked = channel.integrationId ? rows.find((row) => row.id === channel.integrationId) : null;
+  const ordered = linked ? [linked, ...rows.filter((row) => row.id !== linked.id)] : rows;
+
+  const tokens: string[] = [];
+  let config: Record<string, any> = {};
+  let integrationId: string | null = null;
+  for (const row of ordered) {
+    const rowConfig = configForIntegration(row);
+    const configuredId = integrationExternalId(channel.type, rowConfig);
+    if (configuredId && configuredId !== channel.externalId) continue;
+    if (!integrationId) {
+      integrationId = row.id;
+      config = rowConfig;
     }
-    if (!integration && rows.length > 0) integration = rows[0];
+    const token =
+      channel.type === 'WHATSAPP'
+        ? String(rowConfig.accessToken || process.env.WHATSAPP_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN || '').trim()
+        : channel.type === 'MESSENGER'
+          ? String(rowConfig.pageAccessToken || rowConfig.accessToken || '').trim()
+          : String(rowConfig.accessToken || rowConfig.pageAccessToken || '').trim();
+    if (token && !tokens.includes(token)) tokens.push(token);
   }
 
-  const config = integration ? configForIntegration(integration) : {};
-  let accessToken = '';
-  if (channel.type === 'WHATSAPP') {
-    accessToken = String(
-      config.accessToken || process.env.WHATSAPP_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN || ''
-    ).trim();
-  } else if (channel.type === 'MESSENGER') {
-    accessToken = String(
-      config.pageAccessToken || config.accessToken || process.env.META_PAGE_ACCESS_TOKEN || ''
-    ).trim();
-  } else {
-    accessToken = String(config.accessToken || config.pageAccessToken || '').trim();
+  if (tokens.length === 0) {
+    const envToken =
+      channel.type === 'WHATSAPP'
+        ? String(process.env.WHATSAPP_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN || '').trim()
+        : channel.type === 'MESSENGER'
+          ? String(process.env.META_PAGE_ACCESS_TOKEN || '').trim()
+          : '';
+    if (envToken) tokens.push(envToken);
   }
 
   return {
-    accessToken,
+    accessToken: tokens[0] || '',
+    tokens,
     externalId: channel.externalId,
     config,
-    integrationId: integration?.id || null,
+    integrationId,
   };
 }
 
@@ -220,24 +223,34 @@ async function fetchMessengerProfile(
   senderId: string
 ): Promise<{ profileName?: string; username?: string; avatarUrl?: string }> {
   if (channel.type === 'WHATSAPP') return {};
-  try {
-    const credentials = await resolveChannelCredentials(channel);
-    if (!credentials.accessToken) return {};
-    const fields = channel.type === 'INSTAGRAM' ? 'name,username,profile_pic' : 'name,profile_pic';
-    const profile = await graphRequest<any>({
-      path: encodeURIComponent(senderId),
-      accessToken: credentials.accessToken,
-      params: { fields },
-      timeoutMs: 8000,
-    });
-    return {
-      profileName: profile?.name ? String(profile.name) : undefined,
-      username: profile?.username ? String(profile.username) : undefined,
-      avatarUrl: profile?.profile_pic ? String(profile.profile_pic) : undefined,
-    };
-  } catch {
-    return {};
+  const credentials = await resolveChannelCredentials(channel);
+  if (credentials.tokens.length === 0) return {};
+  const fields = channel.type === 'INSTAGRAM' ? 'name,username,profile_pic' : 'name,profile_pic';
+  for (const accessToken of credentials.tokens) {
+    try {
+      const profile = await graphRequest<any>({
+        path: encodeURIComponent(senderId),
+        accessToken,
+        params: { fields },
+        timeoutMs: 8000,
+      });
+      if (profile?.name || profile?.username || profile?.profile_pic) {
+        return {
+          profileName: profile?.name ? String(profile.name) : undefined,
+          username: profile?.username ? String(profile.username) : undefined,
+          avatarUrl: profile?.profile_pic ? String(profile.profile_pic) : undefined,
+        };
+      }
+    } catch (error) {
+      console.warn(
+        '[messaging] profil alınamadı',
+        channel.type,
+        senderId,
+        error instanceof Error ? error.message : String(error)
+      );
+    }
   }
+  return {};
 }
 
 export async function findPatientByPhone(phone?: string | null) {
@@ -282,18 +295,28 @@ async function ensureContactForSender(params: {
   });
 
   if (existingIdentity) {
+    const needsProfile =
+      !existingIdentity.profileName ||
+      existingIdentity.contact.name.endsWith('Kullanıcısı');
+    const fetched =
+      needsProfile && !params.profileName && !params.username
+        ? await fetchMessengerProfile(channel, senderId)
+        : {};
+    const profileName = params.profileName || fetched.profileName;
+    const username = params.username || fetched.username;
+    const avatarUrl = params.avatarUrl || fetched.avatarUrl;
     const updates: Prisma.ContactIdentityUpdateInput = { lastSeenAt: new Date() };
-    if (params.profileName && params.profileName !== existingIdentity.profileName) {
-      updates.profileName = params.profileName;
+    if (profileName && profileName !== existingIdentity.profileName) {
+      updates.profileName = profileName;
     }
-    if (params.username) updates.username = params.username;
-    if (params.avatarUrl) updates.avatarUrl = params.avatarUrl;
+    if (username) updates.username = username;
+    if (avatarUrl) updates.avatarUrl = avatarUrl;
     await prisma.contactIdentity.update({ where: { id: existingIdentity.id }, data: updates });
 
-    if (params.profileName && existingIdentity.contact.name.endsWith('Kullanıcısı')) {
+    if (profileName && existingIdentity.contact.name.endsWith('Kullanıcısı')) {
       await prisma.contact.update({
         where: { id: existingIdentity.contactId },
-        data: { name: params.profileName },
+        data: { name: profileName },
       });
     }
     return {
@@ -338,8 +361,9 @@ async function ensureContactForSender(params: {
   }
 
   const fallbackName = `${MESSAGING_CHANNEL_LABELS[channel.type]} Kullanıcısı`;
+  const profileLabel = profile.profileName || (profile.username ? `@${profile.username}` : '');
   const contactName =
-    profile.profileName ||
+    profileLabel ||
     (patient ? `${patient.name} ${patient.surname}`.trim() : '') ||
     fallbackName;
 
@@ -607,24 +631,19 @@ export async function markConversationRead(params: {
   return result.count;
 }
 
-export async function sendGraphMessage(params: {
+async function postGraphMessage(params: {
   channel: MessagingChannel;
   recipientId: string;
   text: string;
+  accessToken: string;
+  externalId: string;
 }) {
-  const credentials = await resolveChannelCredentials(params.channel);
-  if (!credentials.accessToken) {
-    const error = new Error('Kanal için erişim tokenı tanımlı değil. Entegrasyon ayarlarını kontrol edin.');
-    (error as Error & { statusCode?: number }).statusCode = 400;
-    throw error;
-  }
-
-  const path = `${encodeURIComponent(credentials.externalId)}/messages`;
+  const path = `${encodeURIComponent(params.externalId)}/messages`;
   if (params.channel.type === 'WHATSAPP') {
     const response = await graphRequest<any>({
       method: 'POST',
       path,
-      accessToken: credentials.accessToken,
+      accessToken: params.accessToken,
       body: {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
@@ -644,7 +663,7 @@ export async function sendGraphMessage(params: {
     const response = await graphRequest<any>({
       method: 'POST',
       path,
-      accessToken: credentials.accessToken,
+      accessToken: params.accessToken,
       body: {
         recipient: { id: params.recipientId },
         messaging_type: 'RESPONSE',
@@ -661,7 +680,7 @@ export async function sendGraphMessage(params: {
   const response = await graphRequest<any>({
     method: 'POST',
     path,
-    accessToken: credentials.accessToken,
+    accessToken: params.accessToken,
     body: {
       recipient: { id: params.recipientId },
       message: { text: params.text },
@@ -672,6 +691,43 @@ export async function sendGraphMessage(params: {
     externalId: response?.message_id ? String(response.message_id) : null,
     response,
   };
+}
+
+export async function sendGraphMessage(params: {
+  channel: MessagingChannel;
+  recipientId: string;
+  text: string;
+}) {
+  const credentials = await resolveChannelCredentials(params.channel);
+  const tokens = credentials.tokens.length
+    ? credentials.tokens
+    : credentials.accessToken
+      ? [credentials.accessToken]
+      : [];
+  if (tokens.length === 0) {
+    const error = new Error('Kanal için erişim tokenı tanımlı değil. Entegrasyon ayarlarını kontrol edin.');
+    (error as Error & { statusCode?: number }).statusCode = 400;
+    throw error;
+  }
+
+  let lastError: unknown = null;
+  for (const accessToken of tokens) {
+    try {
+      return await postGraphMessage({
+        channel: params.channel,
+        recipientId: params.recipientId,
+        text: params.text,
+        accessToken,
+        externalId: credentials.externalId,
+      });
+    } catch (error) {
+      lastError = error;
+      const retryable =
+        error instanceof GraphApiError && [10, 100, 190, 200].includes(error.code ?? -1);
+      if (!retryable) break;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError || 'Mesaj gönderilemedi'));
 }
 
 export async function syncChannelsFromIntegrations() {

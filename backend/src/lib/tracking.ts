@@ -73,6 +73,8 @@ const sha256 = (value: string) => crypto.createHash('sha256').update(value).dige
 
 const normalizeEmail = (email?: string | null) => (email || '').trim().toLowerCase();
 
+const normalizeName = (name?: string | null) => (name || '').trim().toLowerCase();
+
 const normalizePhone = (phone?: string | null) => {
   const digits = (phone || '').replace(/\D/g, '');
   if (!digits) return '';
@@ -127,12 +129,14 @@ async function sendToIntegration(
       utmCampaign: string | null;
     } | null;
     campaign: { id: string; name: string; externalId: string | null; channel: string } | null;
+    patient?: { id: string; name: string; surname: string; phone: string | null; email: string | null } | null;
     payload: Prisma.JsonValue | null;
   }
 ): Promise<SendResult> {
   const config = decryptConfig(integration.config);
   const value = Number(event.value || 0);
   const lead = event.lead;
+  const patient = event.patient || null;
   const campaign = event.campaign;
 
   switch (integration.type) {
@@ -143,8 +147,16 @@ async function sendToIntegration(
         throw new Error('Meta CAPI için Pixel ID ve Access Token zorunludur');
       }
       const userData: Record<string, string> = {};
-      if (lead?.email) userData.em = sha256(normalizeEmail(lead.email));
-      if (lead?.phone) userData.ph = sha256(normalizePhone(lead.phone));
+      const email = lead?.email || patient?.email || '';
+      const phone = lead?.phone || patient?.phone || '';
+      if (email) userData.em = sha256(normalizeEmail(email));
+      if (phone) userData.ph = sha256(normalizePhone(phone));
+      const fullName = lead?.name || (patient ? `${patient.name} ${patient.surname}` : '');
+      const nameParts = fullName.trim().split(/\s+/).filter(Boolean);
+      if (nameParts[0]) userData.fn = sha256(normalizeName(nameParts[0]));
+      if (nameParts.length > 1) userData.ln = sha256(normalizeName(nameParts.slice(1).join(' ')));
+      const externalId = lead?.id || patient?.id || event.id;
+      if (externalId) userData.external_id = sha256(String(externalId));
       if (lead?.externalId && lead.source === 'Meta Lead Ads') {
         userData.lead_id = String(lead.externalId);
       }
@@ -363,8 +375,15 @@ export async function dispatchDelivery(deliveryId: string) {
   });
   if (!delivery || delivery.status !== TrackingStatus.PENDING) return;
 
+  const patient = delivery.event.patientId
+    ? await prisma.patient.findUnique({
+        where: { id: delivery.event.patientId },
+        select: { id: true, name: true, surname: true, phone: true, email: true },
+      })
+    : null;
+
   try {
-    const result = await sendToIntegration(delivery.integration, delivery.event);
+    const result = await sendToIntegration(delivery.integration, { ...delivery.event, patient });
     const status = result.skipped ? TrackingStatus.SKIPPED : TrackingStatus.SENT;
     await prisma.integrationDelivery.update({
       where: { id: delivery.id },

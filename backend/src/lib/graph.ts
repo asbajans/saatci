@@ -50,10 +50,29 @@ function parsePayload(text: string): unknown {
 }
 
 function graphError(payload: unknown, status: number) {
-  const body = payload as { error?: { message?: string; code?: number; error_subcode?: number; fbtrace_id?: string } };
+  const body = payload as {
+    error?: {
+      message?: string;
+      code?: number;
+      error_subcode?: number;
+      fbtrace_id?: string;
+      error_user_title?: string;
+      error_user_msg?: string;
+    };
+  };
   const detail = body?.error;
+  const base = detail?.message || `Meta Graph API hatası (${status})`;
+  const extra = detail?.error_user_msg || detail?.error_user_title;
+  const specifics = [
+    detail?.code != null ? `code ${detail.code}` : '',
+    detail?.error_subcode != null ? `subcode ${detail.error_subcode}` : '',
+    detail?.fbtrace_id ? `trace ${detail.fbtrace_id}` : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const message = `${base}${extra && extra !== base ? `: ${extra}` : ''}${specifics ? ` (${specifics})` : ''}`;
   return new GraphApiError(
-    detail?.message || `Meta Graph API hatası (${status})`,
+    message,
     status,
     detail?.code ?? null,
     detail?.error_subcode ?? null,
