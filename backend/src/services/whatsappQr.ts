@@ -84,8 +84,11 @@ export async function ensureQuickWaQrChannel(): Promise<MessagingChannel> {
   });
   if (existing) return existing;
 
-  return prisma.messagingChannel.create({
-    data: {
+  return prisma.messagingChannel.upsert({
+    where: {
+      type_externalId: { type: 'WHATSAPP', externalId: 'okliva_whatsapp_qr' },
+    },
+    create: {
       type: 'WHATSAPP',
       provider: 'WA_QR_BRIDGE',
       name: 'WhatsApp (QR)',
@@ -93,6 +96,10 @@ export async function ensureQuickWaQrChannel(): Promise<MessagingChannel> {
       sessionId: 'okliva_whatsapp_qr',
       sessionStatus: 'IDLE',
       autoCreateLead: true,
+      isActive: true,
+    },
+    update: {
+      provider: 'WA_QR_BRIDGE',
       isActive: true,
     },
   });
@@ -184,15 +191,16 @@ export async function getWaQrSessionStatus(channelId?: string): Promise<WaQrSess
   });
 
   try {
-    const resp = await oklivaWaRequest<{ sessionId: string; status: string; bridgeOnline: boolean }>(
-      'GET',
-      'status',
-      undefined,
-      8000
-    );
+    const resp = await oklivaWaRequest<{
+      sessionId: string;
+      status: string;
+      qrCode?: string | null;
+      qrImageUrl?: string | null;
+      bridgeOnline: boolean;
+    }>('GET', 'status', undefined, 8000);
     let status = mapBridgeState(resp.status);
-    let qrCode = channel.qrCode;
-    let qrImageUrl = buildQrImageUrl(channel.qrCode);
+    let qrCode = resp.qrCode || channel.qrCode;
+    let qrImageUrl = resp.qrImageUrl || buildQrImageUrl(qrCode);
 
     if (status === 'CONNECTED') {
       qrCode = null;
@@ -208,6 +216,19 @@ export async function getWaQrSessionStatus(channelId?: string): Promise<WaQrSess
           },
         });
       }
+    } else if (resp.qrImageUrl || resp.qrCode) {
+      status = 'QR_READY';
+      await prisma.messagingChannel
+        .update({
+          where: { id: channel.id },
+          data: {
+            sessionId: resp.sessionId || channel.sessionId,
+            sessionStatus: 'QR_READY',
+            qrCode: resp.qrImageUrl || resp.qrCode || null,
+            qrUpdatedAt: new Date(),
+          },
+        })
+        .catch(() => {});
     } else if (channel.qrCode && channel.qrUpdatedAt && Date.now() - channel.qrUpdatedAt.getTime() < 90_000) {
       status = 'QR_READY';
     } else if (channel.sessionStatus !== status) {

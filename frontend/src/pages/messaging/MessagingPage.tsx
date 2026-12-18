@@ -410,6 +410,7 @@ const MessagingInbox: React.FC = () => {
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrError, setQrError] = useState('');
   const [aiAnalysisResult, setAiAnalysisResult] = useState<any>(null);
   const entitlements = useEntitlements();
   const [channelForm, setChannelForm] = useState({
@@ -578,21 +579,23 @@ const MessagingInbox: React.FC = () => {
     onError: (error) => alert(apiError(error)),
   });
 
-  const qrStatusQuery = useQuery({
-    queryKey: ['messaging', 'qr-quick-status'],
-    enabled: qrModalOpen,
-    queryFn: async () => (await api.get('/messaging/whatsapp-qr/quick-status')).data.data as any,
-    refetchInterval: 4000,
-  });
-
   const qrConnectMutation = useMutation({
     mutationFn: async (forceReset?: boolean) =>
       (await api.post('/messaging/whatsapp-qr/quick-connect', { forceReset: Boolean(forceReset) })).data.data,
+    onMutate: () => setQrError(''),
     onSuccess: () => {
+      setQrError('');
       queryClient.invalidateQueries({ queryKey: ['messaging', 'qr-quick-status'] });
       queryClient.invalidateQueries({ queryKey: ['messaging', 'channels'] });
     },
-    onError: (error) => alert(apiError(error)),
+    onError: (error) => setQrError(apiError(error)),
+  });
+
+  const qrStatusQuery = useQuery({
+    queryKey: ['messaging', 'qr-quick-status'],
+    enabled: qrModalOpen && !qrConnectMutation.isPending,
+    queryFn: async () => (await api.get('/messaging/whatsapp-qr/quick-status')).data.data as any,
+    refetchInterval: 4000,
   });
 
   const qrSyncMutation = useMutation({
@@ -2011,6 +2014,12 @@ const MessagingInbox: React.FC = () => {
                 </Button>
               </div>
             </div>
+
+            {qrError && !(qrStatusQuery.data?.qrImageUrl || qrConnectMutation.data?.qrImageUrl) && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {qrError}
+              </div>
+            )}
 
             {(qrStatusQuery.data?.status || qrConnectMutation.data?.status) === 'CONNECTED' ? (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-center text-sm text-emerald-800">
