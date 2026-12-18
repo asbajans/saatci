@@ -48,6 +48,7 @@ import {
   MessagingChannelType,
   MessagingContext,
   MessagingDiagnostics,
+  MessagingProvider,
   MessagingSubscriptionRefresh,
 } from '../../types';
 
@@ -61,16 +62,31 @@ const CONVERSION_LABEL: Record<string, string> = {
   PAYMENT_RECEIVED: 'Ödeme Alındı',
 };
 
-const CHANNEL_INTEGRATION_TYPE: Record<MessagingChannelType, string> = {
-  WHATSAPP: 'WHATSAPP',
-  MESSENGER: 'META_MESSENGER',
-  INSTAGRAM: 'INSTAGRAM_DM',
+const CHANNEL_INTEGRATION_TYPE: Record<MessagingChannelType, string[]> = {
+  WHATSAPP: ['WHATSAPP', 'WHATSAPP_QR'],
+  MESSENGER: ['META_MESSENGER'],
+  INSTAGRAM: ['INSTAGRAM_DM'],
+  SMS: ['TWILIO_SMS'],
+  EMAIL: ['SMTP_EMAIL'],
+  WEBCHAT: ['CUSTOM_WEBHOOK'],
 };
 
 const EXTERNAL_ID_LABEL: Record<MessagingChannelType, string> = {
-  WHATSAPP: 'Phone Number ID',
+  WHATSAPP: 'Phone Number ID / QR Oturum ID',
   MESSENGER: 'Facebook Sayfa ID',
   INSTAGRAM: 'Instagram Hesap ID',
+  SMS: 'Twilio Numara / ID',
+  EMAIL: 'E-posta Adresi / ID',
+  WEBCHAT: 'Web Widget ID',
+};
+
+const QR_SESSION_LABEL: Record<string, { label: string; tone: 'green' | 'amber' | 'red' | 'slate' }> = {
+  CONNECTED: { label: 'QR Bağlı', tone: 'green' },
+  QR_READY: { label: 'QR Taranmayı Bekliyor', tone: 'amber' },
+  CONNECTING: { label: 'Bağlanıyor...', tone: 'amber' },
+  DISCONNECTED: { label: 'Bağlantı Kopuk (Kuyruk Aktif)', tone: 'red' },
+  ERROR: { label: 'Oturum Hatası', tone: 'red' },
+  IDLE: { label: 'Beklemede', tone: 'slate' },
 };
 
 const initialsOf = (name?: string | null) => {
@@ -392,11 +408,17 @@ const MessagingInbox: React.FC = () => {
 
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [qrModalChannelId, setQrModalChannelId] = useState<string | null>(null);
+  const [aiAnalysisResult, setAiAnalysisResult] = useState<any>(null);
   const [channelForm, setChannelForm] = useState({
     type: 'WHATSAPP' as MessagingChannelType,
+    provider: 'META_CLOUD' as MessagingProvider,
     name: '',
     externalId: '',
     phoneNumber: '',
+    sessionId: '',
+    aiAutoReply: false,
+    aiPrompt: '',
     integrationId: '',
     defaultCampaignId: '',
     autoCreateLead: true,
@@ -519,6 +541,77 @@ const MessagingInbox: React.FC = () => {
     mutationFn: async (status: ConversationStatus) =>
       api.patch(`/messaging/conversations/${selectedId}`, { status }),
     onSuccess: () => invalidateConversation(),
+    onError: (error) => alert(apiError(error)),
+  });
+
+  const aiReplyMutation = useMutation({
+    mutationFn: async (sendNow: boolean) =>
+      (await api.post(`/messaging/conversations/${selectedId}/ai-reply`, { sendNow })).data.data as {
+        reply: string;
+        sent: boolean;
+      },
+    onSuccess: (data, sendNow) => {
+      if (sendNow) {
+        invalidateConversation();
+      } else {
+        setDraft(data.reply || '');
+      }
+    },
+    onError: (error) => setSendError(apiError(error)),
+  });
+
+  const aiAnalyzeMutation = useMutation({
+    mutationFn: async () => (await api.post(`/messaging/conversations/${selectedId}/ai-analyze`)).data.data,
+    onSuccess: (data) => {
+      setAiAnalysisResult(data);
+      invalidateConversation();
+    },
+    onError: (error) => alert(apiError(error)),
+  });
+
+  const toggleConvAiMutation = useMutation({
+    mutationFn: async (next: boolean) =>
+      api.patch(`/messaging/conversations/${selectedId}`, { aiAutoReply: next }),
+    onSuccess: () => invalidateConversation(),
+    onError: (error) => alert(apiError(error)),
+  });
+
+  const qrStatusQuery = useQuery({
+    queryKey: ['messaging', 'qr-status', qrModalChannelId],
+    enabled: Boolean(qrModalChannelId),
+    queryFn: async () => (await api.get(`/messaging/channels/${qrModalChannelId}/qr/status`)).data.data as any,
+    refetchInterval: 4000,
+  });
+
+  const qrConnectMutation = useMutation({
+    mutationFn: async (params: { channelId: string; forceReset?: boolean }) =>
+      (await api.post(`/messaging/channels/${params.channelId}/qr/connect`, { forceReset: params.forceReset })).data
+        .data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'qr-status', qrModalChannelId] });
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'channels'] });
+    },
+    onError: (error) => alert(apiError(error)),
+  });
+
+  const qrSyncMutation = useMutation({
+    mutationFn: async (channelId: string) =>
+      (await api.post(`/messaging/channels/${channelId}/qr/sync`, { limit: 100 })).data.data,
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ['messaging'] });
+      alert(
+        `Eşitleme tamamlandı: ${data.imported} yeni mesaj alındı, ${data.flushed?.sent ?? 0} kuyruktaki mesaj gönderildi.`
+      );
+    },
+    onError: (error) => alert(apiError(error)),
+  });
+
+  const qrDisconnectMutation = useMutation({
+    mutationFn: async (channelId: string) => api.post(`/messaging/channels/${channelId}/qr/disconnect`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'qr-status', qrModalChannelId] });
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'channels'] });
+    },
     onError: (error) => alert(apiError(error)),
   });
 
@@ -706,9 +799,13 @@ const MessagingInbox: React.FC = () => {
     setEditingChannelId(null);
     setChannelForm({
       type: 'WHATSAPP',
+      provider: 'META_CLOUD',
       name: '',
       externalId: '',
       phoneNumber: '',
+      sessionId: '',
+      aiAutoReply: false,
+      aiPrompt: '',
       integrationId: '',
       defaultCampaignId: '',
       autoCreateLead: true,
@@ -720,9 +817,13 @@ const MessagingInbox: React.FC = () => {
     mutationFn: async () => {
       const payload = {
         type: channelForm.type,
+        provider: channelForm.provider,
         name: channelForm.name,
         externalId: channelForm.externalId,
         phoneNumber: channelForm.phoneNumber || null,
+        sessionId: channelForm.sessionId || null,
+        aiAutoReply: channelForm.aiAutoReply,
+        aiPrompt: channelForm.aiPrompt || null,
         integrationId: channelForm.integrationId || null,
         defaultCampaignId: channelForm.defaultCampaignId || null,
         autoCreateLead: channelForm.autoCreateLead,
@@ -793,9 +894,13 @@ const MessagingInbox: React.FC = () => {
     setEditingChannelId(channel.id);
     setChannelForm({
       type: channel.type,
+      provider: channel.provider || 'META_CLOUD',
       name: channel.name,
       externalId: channel.externalId,
       phoneNumber: channel.phoneNumber || '',
+      sessionId: channel.sessionId || '',
+      aiAutoReply: Boolean(channel.aiAutoReply),
+      aiPrompt: channel.aiPrompt || '',
       integrationId: channel.integrationId || '',
       defaultCampaignId: channel.defaultCampaignId || '',
       autoCreateLead: channel.autoCreateLead,
@@ -803,8 +908,8 @@ const MessagingInbox: React.FC = () => {
     });
   };
 
-  const filteredIntegrations = integrations.filter(
-    (integration) => integration.type === CHANNEL_INTEGRATION_TYPE[channelForm.type]
+  const filteredIntegrations = integrations.filter((integration) =>
+    (CHANNEL_INTEGRATION_TYPE[channelForm.type] || []).includes(integration.type)
   );
 
   return (
@@ -985,7 +1090,58 @@ const MessagingInbox: React.FC = () => {
                         Dönüşüm Gönder
                       </Button>
                     )}
+                    {canSendConversion && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={aiAnalyzeMutation.isPending}
+                          onClick={() => aiAnalyzeMutation.mutate()}
+                        >
+                          {aiAnalyzeMutation.isPending ? 'Analiz ediliyor...' : '✨ AI Yorumla'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={
+                            (selectedConversation.aiAutoReply ?? selectedConversation.channel.aiAutoReply)
+                              ? 'success'
+                              : 'secondary'
+                          }
+                          onClick={() =>
+                            toggleConvAiMutation.mutate(
+                              !(selectedConversation.aiAutoReply ?? selectedConversation.channel.aiAutoReply)
+                            )
+                          }
+                        >
+                          🤖 AI Oto-Yanıt:{' '}
+                          {(selectedConversation.aiAutoReply ?? selectedConversation.channel.aiAutoReply)
+                            ? 'Açık'
+                            : 'Kapalı'}
+                        </Button>
+                      </>
+                    )}
                   </div>
+                  {(selectedConversation.aiSummary || aiAnalysisResult?.summary) && (
+                    <div className="mt-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-slate-700">
+                      <div className="flex flex-wrap items-center gap-1.5 font-semibold text-blue-800">
+                        <span>✨ AI Özeti</span>
+                        {(selectedConversation.aiSentiment || aiAnalysisResult?.sentiment) && (
+                          <Badge tone="blue">{selectedConversation.aiSentiment || aiAnalysisResult?.sentiment}</Badge>
+                        )}
+                        {(selectedConversation.aiScore ?? aiAnalysisResult?.score) != null && (
+                          <Badge tone="green">
+                            Skor: {selectedConversation.aiScore ?? aiAnalysisResult?.score}/100
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="mt-1">{selectedConversation.aiSummary || aiAnalysisResult?.summary}</p>
+                      {aiAnalysisResult?.suggestedAction && (
+                        <p className="mt-1 text-slate-600">
+                          <strong>Önerilen Aksiyon:</strong> {aiAnalysisResult.suggestedAction}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4">
@@ -1016,14 +1172,15 @@ const MessagingInbox: React.FC = () => {
                               <p className="whitespace-pre-wrap break-words">
                                 {message.body || (message.mediaUrl ? '[Medya]' : '[Desteklenmeyen mesaj]')}
                               </p>
-                              <div
-                                className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
-                                  outbound ? 'text-blue-100' : 'text-slate-400'
-                                }`}
-                              >
-                                <span>{timeShort(message.sentAt)}</span>
-                                {outbound && <span>{MESSAGE_STATUS_LABEL[message.status]}</span>}
-                              </div>
+                                <div
+                                  className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
+                                    outbound ? 'text-blue-100' : 'text-slate-400'
+                                  }`}
+                                >
+                                  {message.sentByAi && <span className="rounded bg-white/20 px-1">AI</span>}
+                                  <span>{timeShort(message.sentAt)}</span>
+                                  {outbound && <span>{MESSAGE_STATUS_LABEL[message.status]}</span>}
+                                </div>
                               {message.error && (
                                 <p className="mt-1 rounded bg-red-50 px-2 py-1 text-[11px] text-red-700">
                                   {message.error}
@@ -1053,12 +1210,20 @@ const MessagingInbox: React.FC = () => {
                       placeholder="Mesaj yazın... (Enter gönder, Shift+Enter alt satır)"
                       className="flex-1 resize-none"
                     />
+                    <Button
+                      variant="secondary"
+                      onClick={() => aiReplyMutation.mutate(false)}
+                      disabled={!selectedId || aiReplyMutation.isPending}
+                      title="AI ile yanıt taslağı oluştur"
+                    >
+                      {aiReplyMutation.isPending ? 'AI...' : '✨ AI Taslak'}
+                    </Button>
                     <Button onClick={handleSend} disabled={!draft.trim() || sendMutation.isPending}>
                       {sendMutation.isPending ? 'Gönderiliyor...' : 'Gönder'}
                     </Button>
                   </div>
                   <p className="mt-2 text-[11px] text-slate-400">
-                    Meta 24 saat kuralı: Son müşteri mesajından sonra 24 saat içinde serbest metin gönderilebilir.
+                    WhatsApp QR oturumu kopsa bile mesajlar kuyruğa alınır ve bağlantı kurulduğunda otomatik iletilir. Meta Cloud kanallarında 24 saat penceresi geçerlidir.
                   </p>
                 </div>
               </>
@@ -1496,23 +1661,35 @@ const MessagingInbox: React.FC = () => {
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3"
                 >
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={channel.isActive ? 'green' : 'slate'}>
                         {channel.isActive ? 'Aktif' : 'Pasif'}
                       </Badge>
                       {channelBadge(channel.type)}
+                      {channel.provider === 'WA_QR_BRIDGE' && (
+                        <Badge tone={QR_SESSION_LABEL[channel.sessionStatus || 'IDLE']?.tone || 'slate'}>
+                          {QR_SESSION_LABEL[channel.sessionStatus || 'IDLE']?.label || channel.sessionStatus}
+                        </Badge>
+                      )}
+                      {channel.aiAutoReply && <Badge tone="blue">AI Oto-Yanıt</Badge>}
                       <span className="text-sm font-semibold text-slate-800">{channel.name}</span>
                     </div>
                     <p className="mt-1 text-xs text-slate-500">
                       {EXTERNAL_ID_LABEL[channel.type]}: {channel.externalId}
                       {channel.phoneNumber ? ` · ${channel.phoneNumber}` : ''}
+                      {channel.provider ? ` · ${channel.provider}` : ''}
                     </p>
                     <p className="text-xs text-slate-400">
                       Entegrasyon: {channel.integration?.name || 'Bağlı değil'} · Konuşma:{' '}
                       {channel._count?.conversations ?? 0}
                     </p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    {channel.provider === 'WA_QR_BRIDGE' && (
+                      <Button size="sm" onClick={() => setQrModalChannelId(channel.id)}>
+                        📱 QR Oturumu
+                      </Button>
+                    )}
                     <Button size="sm" variant="secondary" onClick={() => openChannelEdit(channel)}>
                       Düzenle
                     </Button>
@@ -1629,6 +1806,26 @@ const MessagingInbox: React.FC = () => {
                   <option value="WHATSAPP">WhatsApp</option>
                   <option value="MESSENGER">Messenger</option>
                   <option value="INSTAGRAM">Instagram</option>
+                  <option value="SMS">SMS (Twilio)</option>
+                  <option value="EMAIL">E-posta</option>
+                  <option value="WEBCHAT">Web Sohbet</option>
+                </Select>
+              </Field>
+              <Field label="Bağlantı Sağlayıcı">
+                <Select
+                  value={channelForm.provider}
+                  onChange={(event) =>
+                    setChannelForm({
+                      ...channelForm,
+                      provider: event.target.value as MessagingProvider,
+                    })
+                  }
+                >
+                  <option value="META_CLOUD">Meta Cloud API (Resmî)</option>
+                  <option value="WA_QR_BRIDGE">WhatsApp QR Köprüsü (Evolution API — Session Korumalı)</option>
+                  <option value="TWILIO_SMS">Twilio SMS</option>
+                  <option value="SMTP_EMAIL">SMTP E-posta</option>
+                  <option value="CUSTOM_WEBHOOK">Özel Webhook</option>
                 </Select>
               </Field>
               <Field label="Kanal Adı">
@@ -1699,6 +1896,24 @@ const MessagingInbox: React.FC = () => {
                 />
                 Kanal aktif
               </label>
+              <label className="flex items-center gap-2 text-sm text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={channelForm.aiAutoReply}
+                  onChange={(event) => setChannelForm({ ...channelForm, aiAutoReply: event.target.checked })}
+                />
+                🤖 Gelen mesajlara AI otomatik yanıt ver
+              </label>
+              {channelForm.aiAutoReply && (
+                <Field label="Kanal Özel AI Talimatı (opsiyonel)" className="md:col-span-2">
+                  <Textarea
+                    rows={2}
+                    value={channelForm.aiPrompt}
+                    onChange={(event) => setChannelForm({ ...channelForm, aiPrompt: event.target.value })}
+                    placeholder="Boş bırakılırsa varsayılan Saatçi Diş Kliniği asistan promptu kullanılır."
+                  />
+                </Field>
+              )}
             </div>
             <div className="mt-3 flex justify-end gap-2">
               {editingChannelId && (
@@ -1719,6 +1934,102 @@ const MessagingInbox: React.FC = () => {
           </div>
         </Modal>
       )}
+
+      <Modal
+        open={Boolean(qrModalChannelId)}
+        onClose={() => setQrModalChannelId(null)}
+        title="WhatsApp QR Oturum Yönetimi (Kayıpsız Session)"
+        footer={
+          <Button variant="secondary" onClick={() => setQrModalChannelId(null)}>
+            Kapat
+          </Button>
+        }
+      >
+        {qrStatusQuery.isLoading ? (
+          <LoadingText text="WhatsApp QR oturumu kontrol ediliyor..." />
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3 text-xs">
+              <div>
+                <div className="font-semibold text-slate-800">
+                  Oturum: <code>{qrStatusQuery.data?.sessionId || '-'}</code>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <Badge tone={QR_SESSION_LABEL[qrStatusQuery.data?.status || 'IDLE']?.tone || 'slate'}>
+                    {QR_SESSION_LABEL[qrStatusQuery.data?.status || 'IDLE']?.label || qrStatusQuery.data?.status}
+                  </Badge>
+                  <Badge tone={qrStatusQuery.data?.bridgeOnline ? 'green' : 'red'}>
+                    Köprü: {qrStatusQuery.data?.bridgeOnline ? 'Çevrimiçi' : 'Erişilemiyor'}
+                  </Badge>
+                  {(qrStatusQuery.data?.queuedCount ?? 0) > 0 && (
+                    <Badge tone="amber">Kuyrukta Bekleyen: {qrStatusQuery.data.queuedCount} mesaj</Badge>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  disabled={qrConnectMutation.isPending}
+                  onClick={() => qrModalChannelId && qrConnectMutation.mutate({ channelId: qrModalChannelId })}
+                >
+                  {qrConnectMutation.isPending ? 'Başlatılıyor...' : 'QR Üret / Bağlan'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={qrSyncMutation.isPending}
+                  onClick={() => qrModalChannelId && qrSyncMutation.mutate(qrModalChannelId)}
+                >
+                  {qrSyncMutation.isPending ? 'Eşitleniyor...' : 'Geçmişi Eşitle & Kuyruğu Gönder'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={qrDisconnectMutation.isPending}
+                  onClick={() => {
+                    if (qrModalChannelId && window.confirm('WhatsApp QR oturumu kapatılsın mı?')) {
+                      qrDisconnectMutation.mutate(qrModalChannelId);
+                    }
+                  }}
+                >
+                  Bağlantıyı Kes
+                </Button>
+              </div>
+            </div>
+
+            {qrStatusQuery.data?.status === 'CONNECTED' ? (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-center text-sm text-emerald-800">
+                ✅ WhatsApp QR oturumu aktif ve bağlı. Bağlantı kopsa dahi mesajlar PostgreSQL + Evolution API oturumunda ve gönderim kuyruğunda güvenle korunur.
+              </div>
+            ) : qrStatusQuery.data?.qrImageUrl ? (
+              <div className="flex flex-col items-center gap-3 rounded-lg border border-slate-200 p-4">
+                <img
+                  src={qrStatusQuery.data.qrImageUrl}
+                  alt="WhatsApp QR Kodu"
+                  className="h-64 w-64 rounded-lg border border-slate-200"
+                />
+                <p className="text-center text-xs text-slate-600">
+                  Telefonunuzda <strong>WhatsApp → Bağlı Cihazlar → Cihaz Bağla</strong> yolundan bu QR kodu okutun. Durum her 4 saniyede otomatik güncellenir.
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-slate-200 p-4 text-center text-xs text-slate-600">
+                QR kodunu görmek için <strong>QR Üret / Bağlan</strong> butonuna tıklayın. (Sıfırdan oturum açmak için{' '}
+                <button
+                  type="button"
+                  className="text-blue-600 underline"
+                  onClick={() =>
+                    qrModalChannelId && qrConnectMutation.mutate({ channelId: qrModalChannelId, forceReset: true })
+                  }
+                >
+                  oturumu sıfırlayarak bağlan
+                </button>
+                )
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

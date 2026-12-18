@@ -25,8 +25,13 @@ import tariffRoutes from './routes/tariffs';
 import catalogRoutes from './routes/catalog';
 import clinicalRoutes from './routes/clinical';
 import messagingRoutes from './routes/messaging';
+import licenseRoutes from './routes/license';
+import telephonyRoutes from './routes/telephony';
 import { auditMiddleware } from './middleware/audit';
 import { startMetaLeadSyncJob } from './lib/metaSyncJob';
+import { startMessageOutboxWorker } from './services/channelProviders';
+import { startOklivaSyncJob } from './services/oklivaLicense';
+import { startPbxListeners } from './services/pbxService';
 
 dotenv.config();
 
@@ -58,6 +63,7 @@ app.use(
   })
 );
 
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(
   express.json({
     limit: '5mb',
@@ -98,6 +104,8 @@ app.use('/api/tariffs', tariffRoutes);
 app.use('/api/catalog', catalogRoutes);
 app.use('/api/clinical', clinicalRoutes);
 app.use('/api/messaging', messagingRoutes);
+app.use('/api/license', licenseRoutes);
+app.use('/api/telephony', telephonyRoutes);
 app.use('/api/public/forms', publicFormsRouter);
 
 app.use(errorHandler);
@@ -111,6 +119,9 @@ async function start() {
   app.listen(PORT, () => {
     console.log(`Saatci CRM Backend running on http://localhost:${PORT}`);
     startMetaLeadSyncJob();
+    startMessageOutboxWorker();
+    startOklivaSyncJob();
+    void startPbxListeners();
   });
 }
 

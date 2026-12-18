@@ -25,6 +25,7 @@ import { ReportsPage } from './pages/records/ReportsPage';
 import { SettingsPage } from './pages/settings/SettingsPage';
 import { IntegrationsPage } from './pages/admin/IntegrationsPage';
 import { MessagingPage } from './pages/messaging/MessagingPage';
+import { TelephonyPage } from './pages/telephony/TelephonyPage';
 import { TutorialPage } from './pages/tutorial/TutorialPage';
 import { PublicFormPage } from './pages/public/PublicFormPage';
 import { PrivacyPolicyPage } from './pages/public/PrivacyPolicyPage';
@@ -88,6 +89,16 @@ const App = () => {
                       <Route path={ROUTES.APPOINTMENTS} element={<AppointmentsPage />} />
                       <Route path={ROUTES.LEADS} element={<LeadsPage />} />
                       <Route path={ROUTES.MESSAGING} element={<MessagingPage />} />
+                      <Route
+                        path={ROUTES.TELEPHONY}
+                        element={
+                          ['ADMIN', 'CALL_CENTER', 'SALES'].includes(user.role) ? (
+                            <TelephonyPage />
+                          ) : (
+                            <Navigate to="/" replace />
+                          )
+                        }
+                      />
                       <Route path={ROUTES.TREATMENT} element={<TreatmentPage />} />
                       <Route
                         path={ROUTES.INVOICES}

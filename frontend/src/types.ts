@@ -243,7 +243,9 @@ export type TariffItem = {
   isActive: boolean;
 };
 
-export type MessagingChannelType = 'WHATSAPP' | 'MESSENGER' | 'INSTAGRAM';
+export type MessagingChannelType = 'WHATSAPP' | 'MESSENGER' | 'INSTAGRAM' | 'SMS' | 'EMAIL' | 'WEBCHAT';
+export type MessagingProvider = 'META_CLOUD' | 'WA_QR_BRIDGE' | 'TWILIO_SMS' | 'SMTP_EMAIL' | 'CUSTOM_WEBHOOK';
+export type ChannelSessionStatus = 'IDLE' | 'QR_READY' | 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR';
 export type ConversationStatus = 'OPEN' | 'PENDING' | 'CLOSED';
 export type MessageStatus = 'RECEIVED' | 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
 export type MessageDirection = 'INBOUND' | 'OUTBOUND';
@@ -275,9 +277,19 @@ export type Contact = {
 export type MessagingChannel = {
   id: string;
   type: MessagingChannelType;
+  provider?: MessagingProvider;
   name: string;
   externalId: string;
   phoneNumber?: string | null;
+  sessionId?: string | null;
+  sessionStatus?: ChannelSessionStatus;
+  lastConnectedAt?: string | null;
+  lastDisconnectedAt?: string | null;
+  lastSyncAt?: string | null;
+  qrCode?: string | null;
+  qrUpdatedAt?: string | null;
+  aiAutoReply?: boolean;
+  aiPrompt?: string | null;
   integrationId?: string | null;
   defaultCampaignId?: string | null;
   autoCreateLead: boolean;
@@ -291,7 +303,20 @@ export type MessagingChannel = {
 export type Conversation = {
   id: string;
   channelId: string;
-  channel: Pick<MessagingChannel, 'id' | 'type' | 'name' | 'externalId' | 'phoneNumber' | 'isActive' | 'autoCreateLead'>;
+  channel: Pick<
+    MessagingChannel,
+    | 'id'
+    | 'type'
+    | 'provider'
+    | 'name'
+    | 'externalId'
+    | 'phoneNumber'
+    | 'sessionId'
+    | 'sessionStatus'
+    | 'aiAutoReply'
+    | 'isActive'
+    | 'autoCreateLead'
+  >;
   contactId: string;
   contact: Contact;
   externalThreadId: string;
@@ -312,6 +337,12 @@ export type Conversation = {
   lastMessageAt?: string | null;
   lastMessagePreview?: string | null;
   unreadCount: number;
+  aiAutoReply?: boolean | null;
+  aiSummary?: string | null;
+  aiSentiment?: string | null;
+  aiIntent?: string | null;
+  aiScore?: number | null;
+  aiAnalyzedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -327,6 +358,8 @@ export type ChatMessage = {
   mediaUrl?: string | null;
   status: MessageStatus;
   error?: string | null;
+  retryCount?: number;
+  sentByAi?: boolean;
   sentById?: string | null;
   sentAt: string;
   createdAt: string;
@@ -340,6 +373,12 @@ export type MessagingContext = {
     lastMessageAt?: string | null;
     lastMessagePreview?: string | null;
     externalThreadId: string;
+    aiAutoReply?: boolean | null;
+    aiSummary?: string | null;
+    aiSentiment?: string | null;
+    aiIntent?: string | null;
+    aiScore?: number | null;
+    aiAnalyzedAt?: string | null;
     channel: MessagingChannel;
     assignedTo?: { id: string; name: string; role: UserRole } | null;
   };
@@ -419,4 +458,81 @@ export type MessagingSubscriptionRefresh = {
   };
   actions: { key: string; label: string; ok: boolean; detail?: string }[];
   warnings: string[];
+};
+
+export type CallLog = {
+  id: string;
+  externalCallId?: string | null;
+  provider: string;
+  direction: 'INBOUND' | 'OUTBOUND';
+  status: 'RINGING' | 'IN_PROGRESS' | 'COMPLETED' | 'MISSED' | 'FAILED' | 'VOICEMAIL';
+  fromNumber: string;
+  toNumber?: string | null;
+  extension?: string | null;
+  routingMode: string;
+  startedAt: string;
+  answeredAt?: string | null;
+  endedAt?: string | null;
+  durationSec: number;
+  recordingUrl?: string | null;
+  transcriptText?: string | null;
+  transcriptStatus: string;
+  aiSummary?: string | null;
+  aiSentiment?: string | null;
+  aiIntent?: string | null;
+  aiScore?: number | null;
+  aiSuggestedAction?: string | null;
+  aiAnalysis?: {
+    summary?: string;
+    sentiment?: string;
+    intent?: string;
+    score?: number;
+    suggestedAction?: string;
+    treatmentTopics?: string[];
+    objections?: string[];
+    agentQualityScore?: number;
+    agentFeedback?: string;
+    followUpRequired?: boolean;
+  } | null;
+  aiAnalyzedAt?: string | null;
+  notes?: string | null;
+  patient?: { id: string; hastaNo: string; name: string; surname: string; phone: string } | null;
+  lead?: { id: string; name: string; phone: string; status: string; source?: string } | null;
+  handledBy?: { id: string; name: string; role: string } | null;
+};
+
+export type LicenseState = {
+  configured: boolean;
+  enforced: boolean;
+  productCode: string;
+  panelUrl: string;
+  apiBaseUrl: string;
+  clientKeyHint: string | null;
+  clientName: string | null;
+  planCode: string | null;
+  planName: string | null;
+  status: string;
+  validUntil: string | null;
+  lastVerifiedAt: string | null;
+  lastError: string | null;
+  signatureValid: boolean;
+  entitlements: {
+    whatsappQr: boolean;
+    messagingApi: boolean;
+    aiAutoReply: boolean;
+    aiTranscript: boolean;
+    aiAnalysis: boolean;
+    pbxIntegration: boolean;
+    voiceAiAgent: boolean;
+  };
+  quotas: {
+    aiTokensLimit: number | null;
+    aiRepliesLimit: number | null;
+    transcriptMinutesLimit: number | null;
+    callMinutesLimit: number | null;
+    whatsappSessionsLimit: number | null;
+  };
+  localMonthlyUsage: Record<string, number>;
+  remoteUsageSnapshot: Record<string, number>;
+  unsyncedEventCount: number;
 };

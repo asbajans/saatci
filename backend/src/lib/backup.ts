@@ -38,6 +38,7 @@ export async function createBackup(userId?: string | null) {
   const models = Prisma.dmmf.datamodel.models;
   const tables: BackupTable = {};
   const counts: Record<string, number> = {};
+  const skippedTables: Record<string, string> = {};
 
   try {
     for (const model of models) {
@@ -46,9 +47,22 @@ export async function createBackup(userId?: string | null) {
         key
       ];
       if (!delegate?.findMany) continue;
-      const rows = await delegate.findMany();
-      tables[key] = rows;
-      counts[key] = rows.length;
+      try {
+        const rows = await delegate.findMany();
+        tables[key] = rows;
+        counts[key] = rows.length;
+      } catch (tableError: any) {
+        const code = tableError?.code;
+        const msg = tableError instanceof Error ? tableError.message : String(tableError);
+        if (code === 'P2021' || code === 'P2022' || /does not exist/i.test(msg)) {
+          console.warn(`[backup] tablo/kolon atlandı (${model.name}): ${msg}`);
+          skippedTables[key] = msg.slice(0, 300);
+          tables[key] = [];
+          counts[key] = 0;
+          continue;
+        }
+        throw tableError;
+      }
     }
 
     const payload = {
@@ -56,6 +70,7 @@ export async function createBackup(userId?: string | null) {
       version: BACKUP_VERSION,
       createdAt: new Date().toISOString(),
       counts,
+      skippedTables,
       tables,
     };
 
@@ -72,6 +87,7 @@ export async function createBackup(userId?: string | null) {
         metadata: {
           version: BACKUP_VERSION,
           counts,
+          skippedTables,
           totalRows: Object.values(counts).reduce((sum, value) => sum + value, 0),
           tables: models.length,
         },

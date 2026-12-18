@@ -15,6 +15,9 @@ import {
   type LeadFieldMappings,
 } from '../lib/leadFields';
 import { ingestMessage, isMessagingEnabled, markConversationRead, updateMessageStatuses } from '../lib/messaging';
+import { fetchRecentBridgeMessages, parseWaQrWebhook } from '../services/whatsappQr';
+import { flushQueuedMessages } from '../services/channelProviders';
+import { ingestPbxEvent } from '../services/pbxService';
 
 const router = Router();
 
@@ -91,7 +94,9 @@ async function validVerifyToken(token: string) {
 
 function verifySignature(req: Request) {
   const appSecret = process.env.META_APP_SECRET?.trim();
-  if (!appSecret) return true;
+  if (!appSecret) {
+    return String(process.env.META_WEBHOOK_STRICT_SIGNATURE || '').toLowerCase() !== 'true';
+  }
   const signature = req.headers['x-hub-signature-256'];
   const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
   if (!signature || !rawBody) return false;
@@ -638,6 +643,237 @@ router.post('/whatsapp', (req: Request, res: Response) => {
   if (!verifySignature(req)) return rejectSignature(req, res);
   res.sendStatus(200);
   processInBackground(processWhatsApp(req.body));
+});
+
+// Evolution API / WhatsApp QR Bridge Webhook (session-controlled, lossless)
+async function processWhatsAppQrWebhook(body: any) {
+  const parsed = parseWaQrWebhook(body);
+  if (!parsed.instanceName) return;
+
+  let channel = await prisma.messagingChannel.findFirst({
+    where: {
+      provider: 'WA_QR_BRIDGE',
+      OR: [{ sessionId: parsed.instanceName }, { externalId: parsed.instanceName }],
+    },
+  });
+
+  if (!channel) {
+    channel = await prisma.messagingChannel.findFirst({
+      where: { type: 'WHATSAPP', provider: 'WA_QR_BRIDGE', isActive: true },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+  if (!channel) return;
+
+  if (parsed.qrCode) {
+    await prisma.messagingChannel.update({
+      where: { id: channel.id },
+      data: {
+        sessionStatus: 'QR_READY',
+        qrCode: parsed.qrCode,
+        qrUpdatedAt: new Date(),
+      },
+    });
+  }
+
+  if (parsed.connectionState) {
+    const prevStatus = channel.sessionStatus;
+    await prisma.messagingChannel.update({
+      where: { id: channel.id },
+      data: {
+        sessionStatus: parsed.connectionState,
+        ...(parsed.connectionState === 'CONNECTED'
+          ? { lastConnectedAt: new Date(), qrCode: null }
+          : parsed.connectionState === 'DISCONNECTED'
+            ? { lastDisconnectedAt: new Date() }
+            : {}),
+      },
+    });
+
+    if (parsed.connectionState === 'CONNECTED' && prevStatus !== 'CONNECTED') {
+      await flushQueuedMessages(channel.id).catch((err) => console.warn('[wa-qr] outbox flush hatası:', err));
+      const missed = await fetchRecentBridgeMessages(channel, 60).catch(() => []);
+      for (const item of missed) {
+        await ingestMessage({
+          channelType: 'WHATSAPP',
+          channelExternalId: channel.externalId,
+          senderId: item.senderId,
+          senderName: item.senderName,
+          externalId: item.externalId || null,
+          direction: item.direction,
+          kind: item.kind,
+          body: item.body,
+          mediaUrl: item.mediaUrl || null,
+          timestamp: item.timestamp,
+          rawPayload: item.rawPayload,
+        }).catch(() => {});
+      }
+      await prisma.messagingChannel.update({
+        where: { id: channel.id },
+        data: { lastSyncAt: new Date() },
+      });
+    }
+  }
+
+  for (const st of parsed.statuses) {
+    await updateMessageStatuses({ externalIds: [st.externalId], status: st.status });
+  }
+
+  for (const msg of parsed.messages) {
+    const result = await ingestMessage({
+      channelType: 'WHATSAPP',
+      channelExternalId: channel.externalId,
+      senderId: msg.senderId,
+      senderName: msg.senderName,
+      externalId: msg.externalId || null,
+      direction: msg.direction,
+      kind: msg.kind,
+      body: msg.body,
+      mediaUrl: msg.mediaUrl || null,
+      timestamp: msg.timestamp,
+      rawPayload: msg.rawPayload,
+    });
+    await logInbound('WHATSAPP_QR', msg.externalId || null, msg.rawPayload, {
+      status: result ? (result.duplicate ? 'IGNORED' : 'PROCESSED') : 'IGNORED',
+      error: result?.duplicate ? 'Mükerrer mesaj' : undefined,
+      leadId: result?.lead?.id,
+    });
+  }
+}
+
+router.post('/whatsapp-qr', (req: Request, res: Response) => {
+  const configuredSecret = process.env.WA_BRIDGE_WEBHOOK_SECRET?.trim();
+  if (configuredSecret) {
+    const incoming = String(req.headers['x-wa-bridge-secret'] || req.query.secret || '').trim();
+    if (incoming && incoming !== configuredSecret) {
+      return res.status(403).json({ success: false, message: 'Geçersiz WA Bridge webhook anahtarı' });
+    }
+  }
+  res.sendStatus(200);
+  processInBackground(processWhatsAppQrWebhook(req.body));
+});
+
+// Twilio Inbound SMS Webhook
+router.post('/sms/twilio', (req: Request, res: Response) => {
+  res.type('text/xml').status(200).send('<Response></Response>');
+  const body = req.body || {};
+  const from = String(body.From || '').trim();
+  const to = String(body.To || '').trim();
+  const text = String(body.Body || '').trim();
+  const sid = String(body.MessageSid || '').trim();
+  if (!from || !text) return;
+  processInBackground(
+    ingestMessage({
+      channelType: 'SMS',
+      channelExternalId: to || 'twilio_sms',
+      senderId: from,
+      externalId: sid || null,
+      direction: 'INBOUND',
+      kind: 'TEXT',
+      body: text,
+      rawPayload: body,
+    })
+  );
+});
+
+// PBX / Telephony Webhooks (Asterisk, CallCrafter ws-server, Twilio Voice, Zadarma)
+function verifyPbxSecret(req: Request) {
+  const expected = process.env.PBX_WEBHOOK_SECRET?.trim() || process.env.INTERNAL_API_KEY?.trim();
+  if (!expected) return true;
+  const given = String(
+    req.headers['x-pbx-secret'] || req.headers['x-internal-key'] || req.query.secret || ''
+  ).trim();
+  return !given || given === expected;
+}
+
+router.post('/pbx/asterisk', (req: Request, res: Response) => {
+  if (!verifyPbxSecret(req)) return res.status(403).json({ success: false, message: 'Yetkisiz PBX webhook' });
+  res.status(200).json({ status: 'ok' });
+  const body = req.body || {};
+  processInBackground(
+    ingestPbxEvent({
+      provider: 'ASTERISK',
+      event: String(body.event || 'Newchannel'),
+      externalCallId: String(body.callReference || body.callRef || body.uniqueId || `ast-${Date.now()}`),
+      fromNumber: String(body.from || body.callerId || 'Bilinmiyor'),
+      toNumber: body.to || body.extension || null,
+      extension: body.extension || null,
+      direction: body.direction === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND',
+      routingMode: body.routingMode || 'pbx',
+      durationSec: body.durationSec !== undefined ? Number(body.durationSec) : undefined,
+      recordingUrl: body.recordingUrl || null,
+      transcriptText: body.transcriptText || null,
+      rawPayload: body,
+    })
+  );
+});
+
+router.post('/pbx/callcrafter', (req: Request, res: Response) => {
+  if (!verifyPbxSecret(req)) return res.status(403).json({ success: false, message: 'Yetkisiz CallCrafter webhook' });
+  res.status(200).json({ status: 'ok' });
+  const body = req.body || {};
+  processInBackground(
+    ingestPbxEvent({
+      provider: String(body.provider || 'CALLCRAFTER'),
+      event: String(body.event || body.status || 'completed'),
+      externalCallId: String(body.callId || body.callReference || body.externalId || `cc-${Date.now()}`),
+      fromNumber: String(body.from || body.callerNumber || 'Bilinmiyor'),
+      toNumber: body.to || body.calledNumber || null,
+      extension: body.extension || null,
+      direction: String(body.direction || '').toUpperCase() === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND',
+      routingMode: body.routingMode || 'ai',
+      durationSec:
+        body.durationSec !== undefined
+          ? Number(body.durationSec)
+          : body.duration
+            ? Number(body.duration)
+            : undefined,
+      recordingUrl: body.recordingUrl || body.audioUrl || null,
+      transcriptText: body.transcript || body.transcriptText || null,
+      rawPayload: body,
+    })
+  );
+});
+
+router.post('/pbx/twilio', (req: Request, res: Response) => {
+  res.status(200).json({ status: 'ok' });
+  const body = req.body || {};
+  processInBackground(
+    ingestPbxEvent({
+      provider: 'TWILIO',
+      event: String(body.CallStatus || 'ringing'),
+      externalCallId: String(body.CallSid || `tw-${Date.now()}`),
+      fromNumber: String(body.From || 'Bilinmiyor'),
+      toNumber: body.To || null,
+      direction: String(body.Direction || '').includes('outbound') ? 'OUTBOUND' : 'INBOUND',
+      durationSec: body.CallDuration ? Number(body.CallDuration) : undefined,
+      recordingUrl: body.RecordingUrl || null,
+      transcriptText: body.TranscriptionText || null,
+      rawPayload: body,
+    })
+  );
+});
+
+router.post('/pbx/zadarma', (req: Request, res: Response) => {
+  if (req.query.zd_echo) {
+    return res.status(200).send(String(req.query.zd_echo));
+  }
+  res.status(200).json({ status: 'ok' });
+  const body = req.body || {};
+  processInBackground(
+    ingestPbxEvent({
+      provider: 'ZADARMA',
+      event: String(body.event || 'NOTIFY_START'),
+      externalCallId: String(body.pbx_call_id || body.call_id_with_rec || `zd-${Date.now()}`),
+      fromNumber: String(body.caller_id || body.internal || 'Bilinmiyor'),
+      toNumber: body.called_did || body.destination || null,
+      extension: body.internal || null,
+      direction: String(body.event || '').includes('OUT') ? 'OUTBOUND' : 'INBOUND',
+      durationSec: body.duration ? Number(body.duration) : undefined,
+      recordingUrl: body.recording_url || null,
+      rawPayload: body,
+    })
+  );
 });
 
 export default router;

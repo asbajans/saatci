@@ -12,17 +12,24 @@ import { prisma } from './prisma';
 import { decryptConfig } from './secrets';
 import { GraphApiError, graphRequest } from './graph';
 import { recordLeadCreated } from './tracking';
+import { maybeTriggerAutoReply } from '../services/aiAgent';
 
 export const MESSAGING_CHANNEL_LABELS: Record<MessagingChannelType, string> = {
   WHATSAPP: 'WhatsApp',
   MESSENGER: 'Facebook Messenger',
   INSTAGRAM: 'Instagram',
+  SMS: 'SMS',
+  EMAIL: 'E-posta',
+  WEBCHAT: 'Web Sohbet',
 };
 
 export const MESSAGING_SOURCE_BY_CHANNEL: Record<MessagingChannelType, string> = {
   WHATSAPP: 'WhatsApp',
   MESSENGER: 'Facebook',
   INSTAGRAM: 'Instagram',
+  SMS: 'SMS',
+  EMAIL: 'E-posta',
+  WEBCHAT: 'Web',
 };
 
 export function isMessagingEnabled() {
@@ -33,15 +40,19 @@ export function isMessagingEnabled() {
 }
 
 function channelTypeFromIntegration(type: string): MessagingChannelType | null {
-  if (type === 'WHATSAPP') return 'WHATSAPP';
+  if (type === 'WHATSAPP' || type === 'WHATSAPP_QR') return 'WHATSAPP';
   if (type === 'META_MESSENGER') return 'MESSENGER';
   if (type === 'INSTAGRAM_DM') return 'INSTAGRAM';
+  if (type === 'TWILIO_SMS') return 'SMS';
+  if (type === 'SMTP_EMAIL') return 'EMAIL';
   return null;
 }
 
 function integrationTypeFromChannel(type: MessagingChannelType) {
   if (type === 'WHATSAPP') return 'WHATSAPP';
   if (type === 'MESSENGER') return 'META_MESSENGER';
+  if (type === 'SMS') return 'TWILIO_SMS';
+  if (type === 'EMAIL') return 'SMTP_EMAIL';
   return 'INSTAGRAM_DM';
 }
 
@@ -570,6 +581,10 @@ export async function ingestMessage(input: IngestMessageInput): Promise<IngestRe
       rawPayload: (input.rawPayload as Prisma.InputJsonValue | undefined) ?? undefined,
     },
   });
+
+  if (direction === 'INBOUND') {
+    void maybeTriggerAutoReply(conversation.id);
+  }
 
   return {
     conversation,

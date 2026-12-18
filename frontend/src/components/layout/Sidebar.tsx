@@ -13,6 +13,7 @@ const common: Record<string, NavItem[]> = {
     { label: 'Randevular', path: ROUTES.APPOINTMENTS, icon: '📅' },
     { label: 'Gelişler', path: ROUTES.VISITS, icon: '🪪' },
     { label: 'Leadler', path: ROUTES.LEADS, icon: '📞' },
+    { label: 'Santral & AI Çağrılar', path: ROUTES.TELEPHONY, icon: '🎙️' },
     { label: 'Tedavi Planları', path: ROUTES.TREATMENT, icon: '📋' },
     { label: 'Faturalar', path: ROUTES.INVOICES, icon: '💳' },
     { label: 'Tahsilat / Kasa', path: ROUTES.COLLECTIONS, icon: '💰' },
@@ -27,6 +28,7 @@ const common: Record<string, NavItem[]> = {
     { label: 'Randevular', path: ROUTES.APPOINTMENTS, icon: '📅' },
     { label: 'Gelişler', path: ROUTES.VISITS, icon: '🪪' },
     { label: 'Leadler', path: ROUTES.LEADS, icon: '📞' },
+    { label: 'Santral & AI Çağrılar', path: ROUTES.TELEPHONY, icon: '🎙️' },
     { label: 'Eğitici', path: ROUTES.TUTORIAL, icon: '🎓' },
   ],
   SALES: [
@@ -35,6 +37,7 @@ const common: Record<string, NavItem[]> = {
     { label: 'Randevular', path: ROUTES.APPOINTMENTS, icon: '📅' },
     { label: 'Gelişler', path: ROUTES.VISITS, icon: '🪪' },
     { label: 'Leadler', path: ROUTES.LEADS, icon: '📞' },
+    { label: 'Santral & AI Çağrılar', path: ROUTES.TELEPHONY, icon: '🎙️' },
     { label: 'Tedavi Planları', path: ROUTES.TREATMENT, icon: '📋' },
     { label: 'Eğitici', path: ROUTES.TUTORIAL, icon: '🎓' },
   ],

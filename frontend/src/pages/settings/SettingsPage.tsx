@@ -6,8 +6,9 @@ import { ROLE_LABEL, dateTime, fromLocalInput, money, snapTimeToQuarter, toLocal
 import { TariffsTab } from './TariffsTab';
 import { BackupsTab } from './BackupsTab';
 import { AuditLogsTab } from './AuditLogsTab';
+import { LicenseTab } from './LicenseTab';
 
-type Tab = 'services' | 'commissions' | 'calendar' | 'payments' | 'tariffs' | 'backups' | 'audit';
+type Tab = 'services' | 'commissions' | 'calendar' | 'payments' | 'tariffs' | 'backups' | 'audit' | 'license';
 
 export const SettingsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<Tab>('services');
@@ -77,6 +78,14 @@ export const SettingsPage: React.FC = () => {
           >
             İşlem Kayıtları
           </button>
+          <button
+            onClick={() => setActiveTab('license')}
+            className={`py-4 px-1 border-b-2 font-medium text-sm transition ${
+              activeTab === 'license' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
+            }`}
+          >
+            CRDent / Okliva Lisans
+          </button>
         </nav>
       </div>
 
@@ -93,6 +102,8 @@ export const SettingsPage: React.FC = () => {
           <BackupsTab />
         ) : activeTab === 'audit' ? (
           <AuditLogsTab />
+        ) : activeTab === 'license' ? (
+          <LicenseTab />
         ) : (
           <CalendarTab />
         )}
