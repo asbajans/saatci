@@ -18,6 +18,7 @@ import { dispatchChannelMessage, flushQueuedMessages } from '../services/channel
 import {
   checkBridgeHealth,
   disconnectWaQrSession,
+  ensureQuickWaQrChannel,
   fetchRecentBridgeMessages,
   getWaQrSessionStatus,
   startOrReconnectWaQrSession,
@@ -837,6 +838,67 @@ router.post(
   asyncHandler(async (_req: AuthRequest, res: Response) => {
     const channels = await syncChannelsFromIntegrations();
     res.json({ success: true, data: channels });
+  })
+);
+
+// One-click WhatsApp QR (zero config — managed centrally by Okliva)
+router.get(
+  '/whatsapp-qr/quick-status',
+  asyncHandler(async (_req: AuthRequest, res: Response) => {
+    const session = await getWaQrSessionStatus();
+    res.json({ success: true, data: session });
+  })
+);
+
+router.post(
+  '/whatsapp-qr/quick-connect',
+  roleGuard('ADMIN', 'CALL_CENTER'),
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const session = await startOrReconnectWaQrSession({ forceReset: Boolean(req.body?.forceReset) });
+    res.json({ success: true, data: session });
+  })
+);
+
+router.post(
+  '/whatsapp-qr/quick-disconnect',
+  roleGuard('ADMIN'),
+  asyncHandler(async (_req: AuthRequest, res: Response) => {
+    await disconnectWaQrSession();
+    res.json({ success: true, data: { disconnected: true } });
+  })
+);
+
+router.post(
+  '/whatsapp-qr/quick-sync',
+  roleGuard('ADMIN', 'CALL_CENTER'),
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const channel = await ensureQuickWaQrChannel();
+    const limit = Math.min(150, Math.max(20, Number(req.body?.limit || 80)));
+    const pulled = await fetchRecentBridgeMessages(channel, limit);
+    let imported = 0;
+    let duplicates = 0;
+    for (const item of pulled) {
+      const result = await ingestMessage({
+        channelType: 'WHATSAPP',
+        channelExternalId: channel.externalId,
+        senderId: item.senderId,
+        senderName: item.senderName,
+        externalId: item.externalId || null,
+        direction: item.direction,
+        kind: item.kind,
+        body: item.body,
+        mediaUrl: item.mediaUrl || null,
+        timestamp: item.timestamp,
+        rawPayload: item.rawPayload,
+      });
+      if (result) {
+        if (result.duplicate) duplicates += 1;
+        else imported += 1;
+      }
+    }
+    await prisma.messagingChannel.update({ where: { id: channel.id }, data: { lastSyncAt: new Date() } });
+    const flushed = await flushQueuedMessages(channel.id);
+    res.json({ success: true, data: { pulled: pulled.length, imported, duplicates, flushed } });
   })
 );
 

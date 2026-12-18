@@ -3,6 +3,7 @@ import { useAppStore } from '../../store/appStore';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { ROUTES } from '../../lib/constants';
 import { useMessagingEnabled } from '../../lib/messaging';
+import { useEntitlements } from '../../lib/license';
 
 type NavItem = { label: string; path: string; icon: string };
 
@@ -64,15 +65,21 @@ export const Sidebar: React.FC<{ user: any; open?: boolean; onClose?: () => void
   const { logout } = useAppStore();
   const navigate = useNavigate();
   const messagingEnabled = useMessagingEnabled();
+  const entitlements = useEntitlements();
 
   const routes = useMemo(() => {
-    const base = common[user.role] || common.ADMIN;
-    if (!messagingEnabled) return base;
+    const rawBase = common[user.role] || common.ADMIN;
+    const base = rawBase.filter((item) => {
+      if (item.path === ROUTES.TELEPHONY && !entitlements.pbxIntegration) return false;
+      return true;
+    });
+    const canShowMessaging = messagingEnabled && (entitlements.messagingApi || entitlements.whatsappQr);
+    if (!canShowMessaging) return base;
     const messagingItem: NavItem = { label: 'Mesajlar', path: ROUTES.MESSAGING, icon: '💬' };
     const leadIndex = base.findIndex((item) => item.path === ROUTES.LEADS);
     if (leadIndex === -1) return [...base, messagingItem];
     return [...base.slice(0, leadIndex + 1), messagingItem, ...base.slice(leadIndex + 1)];
-  }, [user.role, messagingEnabled]);
+  }, [user.role, messagingEnabled, entitlements.pbxIntegration, entitlements.messagingApi, entitlements.whatsappQr]);
 
   const content = (
     <>

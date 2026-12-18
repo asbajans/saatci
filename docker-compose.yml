@@ -31,43 +31,6 @@
     networks:
       - saatci_network
 
-  wa-bridge:
-    image: evoapicloud/evolution-api:v2.3.7
-    container_name: saatci-wa-bridge
-    restart: unless-stopped
-    environment:
-      SERVER_URL: "http://wa-bridge:8080"
-      AUTHENTICATION_TYPE: "apikey"
-      AUTHENTICATION_API_KEY: "${WA_BRIDGE_API_KEY:-saatci-wa-bridge-key-change-me}"
-      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "true"
-      DEL_INSTANCE: "false"
-      DATABASE_ENABLED: "true"
-      DATABASE_PROVIDER: "postgresql"
-      DATABASE_CONNECTION_URI: "postgresql://${POSTGRES_USER:-saatci}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@db:5432/${POSTGRES_DB:-saatci}?schema=evolution"
-      DATABASE_SAVE_DATA_INSTANCE: "true"
-      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
-      DATABASE_SAVE_MESSAGE_UPDATE: "true"
-      DATABASE_SAVE_DATA_CONTACTS: "true"
-      DATABASE_SAVE_DATA_CHATS: "true"
-      DATABASE_SAVE_DATA_LABELS: "false"
-      DATABASE_SAVE_DATA_HISTORIC: "true"
-      CACHE_REDIS_ENABLED: "true"
-      CACHE_REDIS_URI: "redis://redis:6379/2"
-      CACHE_REDIS_PREFIX_KEY: "saatci_evolution"
-      QRCODE_LIMIT: "15"
-      CONFIG_SESSION_PHONE_CLIENT: "CRDent Saatci"
-      CONFIG_SESSION_PHONE_NAME: "Chrome"
-      LOG_LEVEL: "ERROR,WARN,INFO"
-    volumes:
-      - saatci_wa_bridge_data:/evolution/instances
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_started
-    networks:
-      - saatci_network
-
   backend:
     build:
       context: ./backend
@@ -99,30 +62,16 @@
       WHATSAPP_WABA_ID: "${WHATSAPP_WABA_ID:-}"
       WHATSAPP_ACCESS_TOKEN: "${WHATSAPP_ACCESS_TOKEN:-}"
       MESSAGING_MODULE_ENABLED: "${MESSAGING_MODULE_ENABLED:-true}"
-      WA_BRIDGE_URL: "${WA_BRIDGE_URL:-http://wa-bridge:8080}"
-      WA_BRIDGE_API_KEY: "${WA_BRIDGE_API_KEY:-saatci-wa-bridge-key-change-me}"
-      WA_BRIDGE_WEBHOOK_SECRET: "${WA_BRIDGE_WEBHOOK_SECRET:-}"
-      WA_BRIDGE_WEBHOOK_BASE_URL: "${WA_BRIDGE_WEBHOOK_BASE_URL:-http://backend:3001}"
       OKLIVA_PRODUCT_CODE: "${OKLIVA_PRODUCT_CODE:-CRDENT}"
-      OKLIVA_PANEL_URL: "${OKLIVA_PANEL_URL:-https://okliva.com.tr/panel}"
       OKLIVA_API_URL: "${OKLIVA_API_URL:-https://okliva.com.tr/api/v1}"
       OKLIVA_CLIENT_KEY: "${OKLIVA_CLIENT_KEY:-}"
-      OKLIVA_ENFORCE_LICENSE: "${OKLIVA_ENFORCE_LICENSE:-false}"
-      OKLIVA_SIGNING_SECRET: "${OKLIVA_SIGNING_SECRET:-}"
-      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
-      OPENAI_MODEL: "${OPENAI_MODEL:-gpt-4o-mini}"
-      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
-      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-2.0-flash}"
-      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
-      ANTHROPIC_MODEL: "${ANTHROPIC_MODEL:-claude-3-5-sonnet-latest}"
-      WHISPER_SERVER_URL: "${WHISPER_SERVER_URL:-}"
+      OKLIVA_ENFORCE_LICENSE: "${OKLIVA_ENFORCE_LICENSE:-true}"
       ASTERISK_AMI_HOST: "${ASTERISK_AMI_HOST:-}"
       ASTERISK_AMI_PORT: "${ASTERISK_AMI_PORT:-5038}"
       ASTERISK_AMI_USER: "${ASTERISK_AMI_USER:-}"
       ASTERISK_AMI_SECRET: "${ASTERISK_AMI_SECRET:-}"
       ASTERISK_CONTEXT: "${ASTERISK_CONTEXT:-from-internal}"
       PBX_WEBHOOK_SECRET: "${PBX_WEBHOOK_SECRET:-}"
-      PBX_WS_SERVER_URL: "${PBX_WS_SERVER_URL:-}"
       TWILIO_ACCOUNT_SID: "${TWILIO_ACCOUNT_SID:-}"
       TWILIO_AUTH_TOKEN: "${TWILIO_AUTH_TOKEN:-}"
       TWILIO_PHONE_NUMBER: "${TWILIO_PHONE_NUMBER:-}"
@@ -177,5 +126,4 @@ volumes:
   saatci_db_data:
   saatci_backups:
   saatci_redis_data:
-  saatci_wa_bridge_data:
 

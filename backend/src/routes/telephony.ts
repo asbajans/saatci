@@ -34,7 +34,7 @@ router.get(
         aiConfigured: Boolean(aiConfig),
         aiProvider: aiConfig?.provider || null,
         aiModel: aiConfig?.model || null,
-        whisperConfigured: Boolean(aiConfig?.whisperUrl || process.env.WHISPER_SERVER_URL || aiConfig?.provider === 'openai' || process.env.OPENAI_API_KEY),
+        whisperConfigured: Boolean(aiConfig),
         integrations: pbxIntegrations,
         stats: { totalCalls, transcribedCalls, analyzedCalls },
         license: {

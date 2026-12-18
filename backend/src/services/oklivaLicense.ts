@@ -328,6 +328,21 @@ export async function saveLicenseConfig(input: {
   return verifyLicenseWithOkliva();
 }
 
+export async function getOklivaClientCredentials(): Promise<{
+  clientKey: string;
+  apiBaseUrl: string;
+  instanceUrl: string;
+}> {
+  const row = await ensureLicenseRow();
+  return {
+    clientKey: decryptKey(row.clientKeyEnc),
+    apiBaseUrl: (row.apiBaseUrl || process.env.OKLIVA_API_URL || 'https://okliva.com.tr/api/v1')
+      .trim()
+      .replace(/\/+$/, ''),
+    instanceUrl: (process.env.PUBLIC_APP_URL || '').trim().replace(/\/+$/, ''),
+  };
+}
+
 export async function verifyLicenseWithOkliva(): Promise<LicenseRuntimeState> {
   const row = await ensureLicenseRow();
   const clientKey = decryptKey(row.clientKeyEnc);
@@ -363,6 +378,7 @@ export async function verifyLicenseWithOkliva(): Promise<LicenseRuntimeState> {
       body: JSON.stringify({
         productCode: row.productCode || 'CRDENT',
         clientKey,
+        clientName: row.clientName || undefined,
         instanceUrl,
         panelUrl: row.panelUrl,
         version: '1.0.0',

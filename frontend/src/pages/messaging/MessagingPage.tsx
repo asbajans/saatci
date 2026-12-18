@@ -40,6 +40,7 @@ import {
   MESSAGE_STATUS_LABEL,
   useMessagingStatus,
 } from '../../lib/messaging';
+import { useEntitlements } from '../../lib/license';
 import {
   ChatMessage,
   Conversation,
@@ -408,8 +409,9 @@ const MessagingInbox: React.FC = () => {
 
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const [qrModalChannelId, setQrModalChannelId] = useState<string | null>(null);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
   const [aiAnalysisResult, setAiAnalysisResult] = useState<any>(null);
+  const entitlements = useEntitlements();
   const [channelForm, setChannelForm] = useState({
     type: 'WHATSAPP' as MessagingChannelType,
     provider: 'META_CLOUD' as MessagingProvider,
@@ -577,39 +579,37 @@ const MessagingInbox: React.FC = () => {
   });
 
   const qrStatusQuery = useQuery({
-    queryKey: ['messaging', 'qr-status', qrModalChannelId],
-    enabled: Boolean(qrModalChannelId),
-    queryFn: async () => (await api.get(`/messaging/channels/${qrModalChannelId}/qr/status`)).data.data as any,
+    queryKey: ['messaging', 'qr-quick-status'],
+    enabled: qrModalOpen,
+    queryFn: async () => (await api.get('/messaging/whatsapp-qr/quick-status')).data.data as any,
     refetchInterval: 4000,
   });
 
   const qrConnectMutation = useMutation({
-    mutationFn: async (params: { channelId: string; forceReset?: boolean }) =>
-      (await api.post(`/messaging/channels/${params.channelId}/qr/connect`, { forceReset: params.forceReset })).data
-        .data,
+    mutationFn: async (forceReset?: boolean) =>
+      (await api.post('/messaging/whatsapp-qr/quick-connect', { forceReset: Boolean(forceReset) })).data.data,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['messaging', 'qr-status', qrModalChannelId] });
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'qr-quick-status'] });
       queryClient.invalidateQueries({ queryKey: ['messaging', 'channels'] });
     },
     onError: (error) => alert(apiError(error)),
   });
 
   const qrSyncMutation = useMutation({
-    mutationFn: async (channelId: string) =>
-      (await api.post(`/messaging/channels/${channelId}/qr/sync`, { limit: 100 })).data.data,
+    mutationFn: async () => (await api.post('/messaging/whatsapp-qr/quick-sync', { limit: 80 })).data.data,
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['messaging'] });
       alert(
-        `Eşitleme tamamlandı: ${data.imported} yeni mesaj alındı, ${data.flushed?.sent ?? 0} kuyruktaki mesaj gönderildi.`
+        `Eşitleme tamamlandı: ${data.imported} yeni mesaj alındı, ${data.flushed?.sent ?? 0} bekleyen mesaj gönderildi.`
       );
     },
     onError: (error) => alert(apiError(error)),
   });
 
   const qrDisconnectMutation = useMutation({
-    mutationFn: async (channelId: string) => api.post(`/messaging/channels/${channelId}/qr/disconnect`),
+    mutationFn: async () => api.post('/messaging/whatsapp-qr/quick-disconnect'),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['messaging', 'qr-status', qrModalChannelId] });
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'qr-quick-status'] });
       queryClient.invalidateQueries({ queryKey: ['messaging', 'channels'] });
     },
     onError: (error) => alert(apiError(error)),
@@ -918,7 +918,18 @@ const MessagingInbox: React.FC = () => {
         title="Mesajlar"
         subtitle="WhatsApp, Messenger ve Instagram konuşmalarını tek gelen kutusundan yönetin."
         action={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            {entitlements.whatsappQr && (isAdmin || role === 'CALL_CENTER') && (
+              <Button
+                variant="success"
+                onClick={() => {
+                  setQrModalOpen(true);
+                  qrConnectMutation.mutate(false);
+                }}
+              >
+                📱 WhatsApp Bağla (QR)
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => queryClient.invalidateQueries({ queryKey: ['messaging'] })}>
               Yenile
             </Button>
@@ -1090,34 +1101,38 @@ const MessagingInbox: React.FC = () => {
                         Dönüşüm Gönder
                       </Button>
                     )}
-                    {canSendConversion && (
+                    {canSendConversion && (entitlements.aiAnalysis || entitlements.aiAutoReply) && (
                       <>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={aiAnalyzeMutation.isPending}
-                          onClick={() => aiAnalyzeMutation.mutate()}
-                        >
-                          {aiAnalyzeMutation.isPending ? 'Analiz ediliyor...' : '✨ AI Yorumla'}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant={
-                            (selectedConversation.aiAutoReply ?? selectedConversation.channel.aiAutoReply)
-                              ? 'success'
-                              : 'secondary'
-                          }
-                          onClick={() =>
-                            toggleConvAiMutation.mutate(
-                              !(selectedConversation.aiAutoReply ?? selectedConversation.channel.aiAutoReply)
-                            )
-                          }
-                        >
-                          🤖 AI Oto-Yanıt:{' '}
-                          {(selectedConversation.aiAutoReply ?? selectedConversation.channel.aiAutoReply)
-                            ? 'Açık'
-                            : 'Kapalı'}
-                        </Button>
+                        {entitlements.aiAnalysis && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={aiAnalyzeMutation.isPending}
+                            onClick={() => aiAnalyzeMutation.mutate()}
+                          >
+                            {aiAnalyzeMutation.isPending ? 'Analiz ediliyor...' : '✨ AI Yorumla'}
+                          </Button>
+                        )}
+                        {entitlements.aiAutoReply && (
+                          <Button
+                            size="sm"
+                            variant={
+                              (selectedConversation.aiAutoReply ?? selectedConversation.channel.aiAutoReply)
+                                ? 'success'
+                                : 'secondary'
+                            }
+                            onClick={() =>
+                              toggleConvAiMutation.mutate(
+                                !(selectedConversation.aiAutoReply ?? selectedConversation.channel.aiAutoReply)
+                              )
+                            }
+                          >
+                            🤖 AI Oto-Yanıt:{' '}
+                            {(selectedConversation.aiAutoReply ?? selectedConversation.channel.aiAutoReply)
+                              ? 'Açık'
+                              : 'Kapalı'}
+                          </Button>
+                        )}
                       </>
                     )}
                   </div>
@@ -1210,14 +1225,16 @@ const MessagingInbox: React.FC = () => {
                       placeholder="Mesaj yazın... (Enter gönder, Shift+Enter alt satır)"
                       className="flex-1 resize-none"
                     />
-                    <Button
-                      variant="secondary"
-                      onClick={() => aiReplyMutation.mutate(false)}
-                      disabled={!selectedId || aiReplyMutation.isPending}
-                      title="AI ile yanıt taslağı oluştur"
-                    >
-                      {aiReplyMutation.isPending ? 'AI...' : '✨ AI Taslak'}
-                    </Button>
+                    {entitlements.aiAutoReply && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => aiReplyMutation.mutate(false)}
+                        disabled={!selectedId || aiReplyMutation.isPending}
+                        title="AI ile yanıt taslağı oluştur"
+                      >
+                        {aiReplyMutation.isPending ? 'AI...' : '✨ AI Taslak'}
+                      </Button>
+                    )}
                     <Button onClick={handleSend} disabled={!draft.trim() || sendMutation.isPending}>
                       {sendMutation.isPending ? 'Gönderiliyor...' : 'Gönder'}
                     </Button>
@@ -1686,7 +1703,7 @@ const MessagingInbox: React.FC = () => {
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {channel.provider === 'WA_QR_BRIDGE' && (
-                      <Button size="sm" onClick={() => setQrModalChannelId(channel.id)}>
+                      <Button size="sm" onClick={() => setQrModalOpen(true)}>
                         📱 QR Oturumu
                       </Button>
                     )}
@@ -1936,95 +1953,91 @@ const MessagingInbox: React.FC = () => {
       )}
 
       <Modal
-        open={Boolean(qrModalChannelId)}
-        onClose={() => setQrModalChannelId(null)}
-        title="WhatsApp QR Oturum Yönetimi (Kayıpsız Session)"
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        title="WhatsApp QR Bağlantısı"
         footer={
-          <Button variant="secondary" onClick={() => setQrModalChannelId(null)}>
+          <Button variant="secondary" onClick={() => setQrModalOpen(false)}>
             Kapat
           </Button>
         }
       >
-        {qrStatusQuery.isLoading ? (
-          <LoadingText text="WhatsApp QR oturumu kontrol ediliyor..." />
+        {qrStatusQuery.isLoading && !qrConnectMutation.data ? (
+          <LoadingText text="WhatsApp bağlantısı hazırlanıyor..." />
         ) : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3 text-xs">
-              <div>
-                <div className="font-semibold text-slate-800">
-                  Oturum: <code>{qrStatusQuery.data?.sessionId || '-'}</code>
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-2">
-                  <Badge tone={QR_SESSION_LABEL[qrStatusQuery.data?.status || 'IDLE']?.tone || 'slate'}>
-                    {QR_SESSION_LABEL[qrStatusQuery.data?.status || 'IDLE']?.label || qrStatusQuery.data?.status}
-                  </Badge>
-                  <Badge tone={qrStatusQuery.data?.bridgeOnline ? 'green' : 'red'}>
-                    Köprü: {qrStatusQuery.data?.bridgeOnline ? 'Çevrimiçi' : 'Erişilemiyor'}
-                  </Badge>
-                  {(qrStatusQuery.data?.queuedCount ?? 0) > 0 && (
-                    <Badge tone="amber">Kuyrukta Bekleyen: {qrStatusQuery.data.queuedCount} mesaj</Badge>
-                  )}
-                </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  tone={
+                    QR_SESSION_LABEL[(qrStatusQuery.data?.status || qrConnectMutation.data?.status || 'IDLE')]?.tone ||
+                    'slate'
+                  }
+                >
+                  {QR_SESSION_LABEL[(qrStatusQuery.data?.status || qrConnectMutation.data?.status || 'IDLE')]?.label ||
+                    'Beklemede'}
+                </Badge>
+                {(qrStatusQuery.data?.queuedCount ?? 0) > 0 && (
+                  <Badge tone="amber">Bekleyen: {qrStatusQuery.data.queuedCount} mesaj</Badge>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
                   disabled={qrConnectMutation.isPending}
-                  onClick={() => qrModalChannelId && qrConnectMutation.mutate({ channelId: qrModalChannelId })}
+                  onClick={() => qrConnectMutation.mutate(false)}
                 >
-                  {qrConnectMutation.isPending ? 'Başlatılıyor...' : 'QR Üret / Bağlan'}
+                  {qrConnectMutation.isPending ? 'Hazırlanıyor...' : 'QR Yenile'}
                 </Button>
                 <Button
                   size="sm"
                   variant="secondary"
                   disabled={qrSyncMutation.isPending}
-                  onClick={() => qrModalChannelId && qrSyncMutation.mutate(qrModalChannelId)}
+                  onClick={() => qrSyncMutation.mutate()}
                 >
-                  {qrSyncMutation.isPending ? 'Eşitleniyor...' : 'Geçmişi Eşitle & Kuyruğu Gönder'}
+                  {qrSyncMutation.isPending ? 'Eşitleniyor...' : 'Mesajları Eşitle'}
                 </Button>
                 <Button
                   size="sm"
                   variant="danger"
                   disabled={qrDisconnectMutation.isPending}
                   onClick={() => {
-                    if (qrModalChannelId && window.confirm('WhatsApp QR oturumu kapatılsın mı?')) {
-                      qrDisconnectMutation.mutate(qrModalChannelId);
+                    if (window.confirm('WhatsApp oturumu kapatılsın mı?')) {
+                      qrDisconnectMutation.mutate();
                     }
                   }}
                 >
-                  Bağlantıyı Kes
+                  Çıkış Yap
                 </Button>
               </div>
             </div>
 
-            {qrStatusQuery.data?.status === 'CONNECTED' ? (
+            {(qrStatusQuery.data?.status || qrConnectMutation.data?.status) === 'CONNECTED' ? (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-center text-sm text-emerald-800">
-                ✅ WhatsApp QR oturumu aktif ve bağlı. Bağlantı kopsa dahi mesajlar PostgreSQL + Evolution API oturumunda ve gönderim kuyruğunda güvenle korunur.
+                ✅ WhatsApp bağlı ve çalışıyor. Bağlantınız geçici olarak kopsa dahi mesajlarınız kaybolmaz, yeniden bağlandığınızda otomatik senkronize edilir.
               </div>
-            ) : qrStatusQuery.data?.qrImageUrl ? (
+            ) : (qrStatusQuery.data?.qrImageUrl || qrConnectMutation.data?.qrImageUrl) ? (
               <div className="flex flex-col items-center gap-3 rounded-lg border border-slate-200 p-4">
                 <img
-                  src={qrStatusQuery.data.qrImageUrl}
+                  src={qrStatusQuery.data?.qrImageUrl || qrConnectMutation.data?.qrImageUrl}
                   alt="WhatsApp QR Kodu"
                   className="h-64 w-64 rounded-lg border border-slate-200"
                 />
                 <p className="text-center text-xs text-slate-600">
-                  Telefonunuzda <strong>WhatsApp → Bağlı Cihazlar → Cihaz Bağla</strong> yolundan bu QR kodu okutun. Durum her 4 saniyede otomatik güncellenir.
+                  Telefonunuzda <strong>WhatsApp → Bağlı Cihazlar → Cihaz Bağla</strong> adımlarından QR kodu okutun.
                 </p>
               </div>
             ) : (
               <div className="rounded-lg border border-slate-200 p-4 text-center text-xs text-slate-600">
-                QR kodunu görmek için <strong>QR Üret / Bağlan</strong> butonuna tıklayın. (Sıfırdan oturum açmak için{' '}
+                QR kodu hazırlanıyor... Görüntülenmezse{' '}
                 <button
                   type="button"
                   className="text-blue-600 underline"
-                  onClick={() =>
-                    qrModalChannelId && qrConnectMutation.mutate({ channelId: qrModalChannelId, forceReset: true })
-                  }
+                  onClick={() => qrConnectMutation.mutate(true)}
                 >
-                  oturumu sıfırlayarak bağlan
+                  yeni QR kodu oluştur
                 </button>
-                )
+                .
               </div>
             )}
           </div>

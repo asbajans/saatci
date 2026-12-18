@@ -146,7 +146,7 @@ export const TelephonyPage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Santral & AI Çağrı Merkezi"
-        subtitle="Asterisk / Twilio / Zadarma / CallCrafter çağrıları, Whisper ses transkripti ve AI Agent yorumlama"
+        subtitle="Gelen ve giden telefon görüşmeleri, otomatik ses transkripti ve AI değerlendirme"
         action={
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" onClick={() => setOutboundModal(true)}>
@@ -169,27 +169,12 @@ export const TelephonyPage: React.FC = () => {
         </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-4">
+      <div className="grid gap-4 md:grid-cols-3">
         <Card className="p-4">
-          <div className="text-xs font-semibold uppercase text-slate-400">Asterisk AMI Santral</div>
+          <div className="text-xs font-semibold uppercase text-slate-400">Santral Durumu</div>
           <div className="mt-2 flex items-center gap-2">
             <Badge tone={st?.asteriskAmi?.connected ? 'green' : st?.asteriskAmi?.configured ? 'amber' : 'slate'}>
-              {st?.asteriskAmi?.connected ? 'Bağlı' : st?.asteriskAmi?.configured ? 'Bağlanıyor' : 'Yapılandırılmadı'}
-            </Badge>
-          </div>
-          <p className="mt-1 text-xs text-slate-500">
-            {st?.asteriskAmi?.host ? `${st.asteriskAmi.host}:${st.asteriskAmi.port}` : 'Entegrasyonlar → Asterisk AMI'}
-          </p>
-        </Card>
-
-        <Card className="p-4">
-          <div className="text-xs font-semibold uppercase text-slate-400">AI & Transkript Motoru</div>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            <Badge tone={st?.aiConfigured ? 'green' : 'amber'}>
-              AI: {st?.aiConfigured ? `${st.aiProvider} (${st.aiModel})` : 'Eksik'}
-            </Badge>
-            <Badge tone={st?.whisperConfigured ? 'green' : 'slate'}>
-              STT: {st?.whisperConfigured ? 'Hazır' : 'Eksik'}
+              {st?.asteriskAmi?.connected ? 'Bağlı' : st?.asteriskAmi?.configured ? 'Bağlanıyor' : 'Beklemede'}
             </Badge>
           </div>
         </Card>
@@ -203,7 +188,6 @@ export const TelephonyPage: React.FC = () => {
         <Card className="p-4">
           <div className="text-xs font-semibold uppercase text-slate-400">AI Yorumlanan</div>
           <div className="mt-1 text-2xl font-bold text-blue-700">{st?.stats?.analyzedCalls ?? 0}</div>
-          <p className="text-xs text-slate-500">Okliva Lisans: {st?.license?.status || 'Aktif'}</p>
         </Card>
       </div>
 

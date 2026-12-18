@@ -15,7 +15,8 @@ import {
   type LeadFieldMappings,
 } from '../lib/leadFields';
 import { ingestMessage, isMessagingEnabled, markConversationRead, updateMessageStatuses } from '../lib/messaging';
-import { fetchRecentBridgeMessages, parseWaQrWebhook } from '../services/whatsappQr';
+import { ensureQuickWaQrChannel, fetchRecentBridgeMessages, parseWaQrWebhook } from '../services/whatsappQr';
+import { getOklivaClientCredentials } from '../services/oklivaLicense';
 import { flushQueuedMessages } from '../services/channelProviders';
 import { ingestPbxEvent } from '../services/pbxService';
 
@@ -658,12 +659,8 @@ async function processWhatsAppQrWebhook(body: any) {
   });
 
   if (!channel) {
-    channel = await prisma.messagingChannel.findFirst({
-      where: { type: 'WHATSAPP', provider: 'WA_QR_BRIDGE', isActive: true },
-      orderBy: { createdAt: 'desc' },
-    });
+    channel = await ensureQuickWaQrChannel();
   }
-  if (!channel) return;
 
   if (parsed.qrCode) {
     await prisma.messagingChannel.update({
@@ -741,12 +738,12 @@ async function processWhatsAppQrWebhook(body: any) {
   }
 }
 
-router.post('/whatsapp-qr', (req: Request, res: Response) => {
-  const configuredSecret = process.env.WA_BRIDGE_WEBHOOK_SECRET?.trim();
-  if (configuredSecret) {
-    const incoming = String(req.headers['x-wa-bridge-secret'] || req.query.secret || '').trim();
-    if (incoming && incoming !== configuredSecret) {
-      return res.status(403).json({ success: false, message: 'Geçersiz WA Bridge webhook anahtarı' });
+router.post('/whatsapp-qr', async (req: Request, res: Response) => {
+  const incomingKey = String(req.headers['x-okliva-client-key'] || '').trim();
+  if (incomingKey) {
+    const creds = await getOklivaClientCredentials().catch(() => ({ clientKey: '' }));
+    if (creds.clientKey && incomingKey !== creds.clientKey) {
+      return res.status(403).json({ success: false, message: 'Geçersiz lisans anahtarı' });
     }
   }
   res.sendStatus(200);

@@ -84,7 +84,7 @@ export const SettingsPage: React.FC = () => {
               activeTab === 'license' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'
             }`}
           >
-            CRDent / Okliva Lisans
+            Lisans
           </button>
         </nav>
       </div>

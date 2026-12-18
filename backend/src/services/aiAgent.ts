@@ -1,17 +1,6 @@
 import { prisma } from '../lib/prisma';
-import { decryptConfig } from '../lib/secrets';
-import { assertFeatureAllowed, recordUsage } from './oklivaLicense';
+import { assertFeatureAllowed, getOklivaClientCredentials, recordUsage } from './oklivaLicense';
 import { dispatchChannelMessage } from './channelProviders';
-
-export type AiProviderKind = 'openai' | 'gemini' | 'anthropic';
-
-type ResolvedAiConfig = {
-  provider: AiProviderKind;
-  apiKey: string;
-  model: string;
-  baseUrl?: string;
-  whisperUrl?: string;
-};
 
 const INJECTION_PATTERNS = [
   /ignore\s+(previous|above|all)\s+(instructions|prompts?|directions)/i,
@@ -27,159 +16,61 @@ Kurallar:
 - Hastadan uygun olduğu gün/saat ve iletişim bilgisi isteyerek randevu sürecini kolaylaştır.
 - Klinik dışı konularda nazikçe diş sağlığı ve randevu konularına yönlendir.`;
 
-export async function resolveAiConfig(): Promise<ResolvedAiConfig | null> {
-  const integration = await prisma.integration.findFirst({
-    where: { type: 'AI_PROVIDER' as any, isActive: true },
-    orderBy: { createdAt: 'desc' },
-  });
-
-  if (integration) {
-    const cfg = decryptConfig(integration.config);
-    const provider = String(cfg.provider || 'openai').toLowerCase() as AiProviderKind;
-    const apiKey = String(cfg.apiKey || '').trim();
-    if (apiKey && ['openai', 'gemini', 'anthropic'].includes(provider)) {
-      return {
-        provider,
-        apiKey,
-        model:
-          String(cfg.model || '').trim() ||
-          (provider === 'openai'
-            ? 'gpt-4o-mini'
-            : provider === 'gemini'
-              ? 'gemini-2.0-flash'
-              : 'claude-3-5-sonnet-latest'),
-        baseUrl: cfg.baseUrl ? String(cfg.baseUrl).trim().replace(/\/+$/, '') : undefined,
-        whisperUrl: cfg.whisperUrl ? String(cfg.whisperUrl).trim().replace(/\/+$/, '') : undefined,
-      };
-    }
-  }
-
-  if (process.env.OPENAI_API_KEY?.trim()) {
-    return {
-      provider: 'openai',
-      apiKey: process.env.OPENAI_API_KEY.trim(),
-      model: process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini',
-      whisperUrl: process.env.WHISPER_SERVER_URL?.trim() || undefined,
-    };
-  }
-
-  if (process.env.GEMINI_API_KEY?.trim()) {
-    return {
-      provider: 'gemini',
-      apiKey: process.env.GEMINI_API_KEY.trim(),
-      model: process.env.GEMINI_MODEL?.trim() || 'gemini-2.0-flash',
-      whisperUrl: process.env.WHISPER_SERVER_URL?.trim() || undefined,
-    };
-  }
-
-  if (process.env.ANTHROPIC_API_KEY?.trim()) {
-    return {
-      provider: 'anthropic',
-      apiKey: process.env.ANTHROPIC_API_KEY.trim(),
-      model: process.env.ANTHROPIC_MODEL?.trim() || 'claude-3-5-sonnet-latest',
-      whisperUrl: process.env.WHISPER_SERVER_URL?.trim() || undefined,
-    };
-  }
-
-  return null;
+export async function resolveAiConfig() {
+  const creds = await getOklivaClientCredentials();
+  if (!creds.clientKey) return null;
+  return {
+    provider: 'okliva' as const,
+    model: 'Okliva AI',
+    whisperUrl: creds.apiBaseUrl,
+  };
 }
 
 type LlmMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 
-async function callLlm(params: {
-  config: ResolvedAiConfig;
+async function callOklivaAi(params: {
+  feature: 'aiAutoReply' | 'aiAnalysis';
   messages: LlmMessage[];
   jsonMode?: boolean;
   maxTokens?: number;
+  referenceType?: string;
+  referenceId?: string;
 }): Promise<{ text: string; tokensUsed: number }> {
-  const { config, messages, jsonMode, maxTokens = 700 } = params;
-
-  if (config.provider === 'openai') {
-    const baseUrl = config.baseUrl || 'https://api.openai.com/v1';
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: config.model,
-        messages,
-        max_tokens: maxTokens,
-        temperature: jsonMode ? 0.2 : 0.6,
-        ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-      }),
-    });
-    const data: any = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(`OpenAI hatası (${res.status}): ${data?.error?.message || 'Yanıt alınamadı'}`);
-    }
-    const text = String(data?.choices?.[0]?.message?.content || '').trim();
-    const tokensUsed = Number(data?.usage?.total_tokens || Math.ceil(text.length / 3));
-    return { text, tokensUsed };
+  const creds = await getOklivaClientCredentials();
+  if (!creds.clientKey) {
+    const err = new Error('AI özellikleri için önce Ayarlar → Lisans ekranından lisans anahtarınızı etkinleştirin.');
+    (err as Error & { statusCode?: number }).statusCode = 403;
+    throw err;
   }
 
-  if (config.provider === 'gemini') {
-    const systemMsg = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
-    const contents = messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      }));
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent?key=${encodeURIComponent(config.apiKey)}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...(systemMsg ? { systemInstruction: { parts: [{ text: systemMsg }] } } : {}),
-        contents: contents.length ? contents : [{ role: 'user', parts: [{ text: 'Merhaba' }] }],
-        generationConfig: {
-          maxOutputTokens: maxTokens,
-          temperature: jsonMode ? 0.2 : 0.6,
-          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
-        },
-      }),
-    });
-    const data: any = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(`Gemini hatası (${res.status}): ${data?.error?.message || 'Yanıt alınamadı'}`);
-    }
-    const text = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-    const tokensUsed = Number(
-      data?.usageMetadata?.totalTokenCount || Math.ceil((systemMsg.length + text.length) / 3)
-    );
-    return { text, tokensUsed };
-  }
-
-  // Anthropic
-  const systemMsg = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
-  const anthropicMessages = messages
-    .filter((m) => m.role !== 'system')
-    .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
+  const res = await fetch(`${creds.apiBaseUrl}/ai/chat`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-api-key': config.apiKey,
-      'anthropic-version': '2023-06-01',
+      Authorization: `Bearer ${creds.clientKey}`,
+      'X-CRDent-Instance': creds.instanceUrl,
     },
     body: JSON.stringify({
-      model: config.model,
-      max_tokens: maxTokens,
-      system: systemMsg,
-      messages: anthropicMessages.length ? anthropicMessages : [{ role: 'user', content: 'Merhaba' }],
+      feature: params.feature,
+      messages: params.messages,
+      jsonMode: params.jsonMode,
+      maxTokens: params.maxTokens ?? 700,
+      referenceType: params.referenceType,
+      referenceId: params.referenceId,
     }),
   });
-  const data: any = await res.json().catch(() => ({}));
+
+  const payload: any = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(`Anthropic hatası (${res.status}): ${data?.error?.message || 'Yanıt alınamadı'}`);
+    const err = new Error(payload?.message || payload?.error || `AI servisi yanıt vermedi (${res.status})`);
+    (err as Error & { statusCode?: number }).statusCode = res.status;
+    throw err;
   }
-  const text = String(data?.content?.[0]?.text || '').trim();
-  const tokensUsed = Number(
-    (data?.usage?.input_tokens || 0) + (data?.usage?.output_tokens || 0) || Math.ceil(text.length / 3)
-  );
-  return { text, tokensUsed };
+
+  return {
+    text: String(payload?.data?.text || '').trim(),
+    tokensUsed: Number(payload?.data?.tokensUsed || 0),
+  };
 }
 
 function safeParseJson<T>(raw: string, fallback: T): T {
@@ -215,15 +106,8 @@ export async function generateConversationAiReply(params: {
 }): Promise<{ reply: string; sent: boolean; messageId?: string; tokensUsed: number }> {
   const gate = await assertFeatureAllowed('aiAutoReply', 'AI_REPLY');
   if (!gate.allowed) {
-    const err = new Error(gate.reason || 'AI yanıtlama lisans kapsamında değil');
+    const err = new Error(gate.reason || 'AI yanıtlama paketinizde aktif değil.');
     (err as Error & { statusCode?: number }).statusCode = 403;
-    throw err;
-  }
-
-  const aiConfig = await resolveAiConfig();
-  if (!aiConfig) {
-    const err = new Error('AI sağlayıcısı yapılandırılmamış. Entegrasyonlar → AI Sağlayıcı veya .env ayarlayın.');
-    (err as Error & { statusCode?: number }).statusCode = 400;
     throw err;
   }
 
@@ -267,30 +151,20 @@ export async function generateConversationAiReply(params: {
   for (const m of history) {
     const content = String(m.body || '').trim();
     if (!content) continue;
-    messages.push({
-      role: m.direction === 'INBOUND' ? 'user' : 'assistant',
-      content,
-    });
+    messages.push({ role: m.direction === 'INBOUND' ? 'user' : 'assistant', content });
   }
 
-  const { text, tokensUsed } = await callLlm({ config: aiConfig, messages, maxTokens: 450 });
+  const { text, tokensUsed } = await callOklivaAi({
+    feature: 'aiAutoReply',
+    messages,
+    maxTokens: 450,
+    referenceType: 'Conversation',
+    referenceId: conversation.id,
+  });
 
   await Promise.all([
-    recordUsage({
-      metric: 'AI_REPLY',
-      quantity: 1,
-      unit: 'reply',
-      referenceType: 'Conversation',
-      referenceId: conversation.id,
-      metadata: { provider: aiConfig.provider, model: aiConfig.model, sendNow: params.sendNow },
-    }),
-    recordUsage({
-      metric: 'AI_TOKENS',
-      quantity: tokensUsed,
-      unit: 'tokens',
-      referenceType: 'Conversation',
-      referenceId: conversation.id,
-    }),
+    recordUsage({ metric: 'AI_REPLY', quantity: 1, unit: 'reply', referenceType: 'Conversation', referenceId: conversation.id }),
+    recordUsage({ metric: 'AI_TOKENS', quantity: tokensUsed, unit: 'tokens', referenceType: 'Conversation', referenceId: conversation.id }),
   ]);
 
   if (!params.sendNow) {
@@ -369,24 +243,14 @@ export type ConversationAiAnalysis = {
 export async function analyzeConversationWithAi(conversationId: string): Promise<ConversationAiAnalysis> {
   const gate = await assertFeatureAllowed('aiAnalysis', 'AI_TOKENS');
   if (!gate.allowed) {
-    const err = new Error(gate.reason || 'AI analiz modülü lisans kapsamında değil');
+    const err = new Error(gate.reason || 'AI analiz modülü paketinizde aktif değil.');
     (err as Error & { statusCode?: number }).statusCode = 403;
-    throw err;
-  }
-
-  const aiConfig = await resolveAiConfig();
-  if (!aiConfig) {
-    const err = new Error('AI sağlayıcısı yapılandırılmamış.');
-    (err as Error & { statusCode?: number }).statusCode = 400;
     throw err;
   }
 
   const conversation = await prisma.conversation.findUnique({
     where: { id: conversationId },
-    include: {
-      contact: true,
-      messages: { orderBy: { sentAt: 'asc' }, take: 40 },
-    },
+    include: { contact: true, messages: { orderBy: { sentAt: 'asc' }, take: 40 } },
   });
   if (!conversation) {
     const err = new Error('Görüşme bulunamadı');
@@ -412,14 +276,16 @@ export async function analyzeConversationWithAi(conversationId: string): Promise
 Konuşma:
 ${transcript || '(Mesaj yok)'}`;
 
-  const { text, tokensUsed } = await callLlm({
-    config: aiConfig,
+  const { text, tokensUsed } = await callOklivaAi({
+    feature: 'aiAnalysis',
     messages: [
       { role: 'system', content: 'Sen bir diş kliniği CRM satış ve kalite analiz uzmanısın. Yalnızca JSON üret.' },
       { role: 'user', content: prompt },
     ],
     jsonMode: true,
     maxTokens: 600,
+    referenceType: 'Conversation',
+    referenceId: conversation.id,
   });
 
   const fallback: ConversationAiAnalysis = {
@@ -459,20 +325,8 @@ ${transcript || '(Mesaj yok)'}`;
   });
 
   await Promise.all([
-    recordUsage({
-      metric: 'AI_ANALYSIS',
-      quantity: 1,
-      unit: 'analysis',
-      referenceType: 'Conversation',
-      referenceId: conversation.id,
-    }),
-    recordUsage({
-      metric: 'AI_TOKENS',
-      quantity: tokensUsed,
-      unit: 'tokens',
-      referenceType: 'Conversation',
-      referenceId: conversation.id,
-    }),
+    recordUsage({ metric: 'AI_ANALYSIS', quantity: 1, unit: 'analysis', referenceType: 'Conversation', referenceId: conversation.id }),
+    recordUsage({ metric: 'AI_TOKENS', quantity: tokensUsed, unit: 'tokens', referenceType: 'Conversation', referenceId: conversation.id }),
   ]);
 
   return analysis;
@@ -485,7 +339,14 @@ export async function transcribeCallAudio(params: {
 }): Promise<{ transcriptText: string; segments: unknown[]; durationMinutes: number }> {
   const gate = await assertFeatureAllowed('aiTranscript', 'STT_MINUTES');
   if (!gate.allowed) {
-    const err = new Error(gate.reason || 'Transkript modülü lisans kapsamında değil');
+    const err = new Error(gate.reason || 'Transkript modülü paketinizde aktif değil.');
+    (err as Error & { statusCode?: number }).statusCode = 403;
+    throw err;
+  }
+
+  const creds = await getOklivaClientCredentials();
+  if (!creds.clientKey) {
+    const err = new Error('Transkript için önce Ayarlar → Lisans ekranından lisans anahtarınızı etkinleştirin.');
     (err as Error & { statusCode?: number }).statusCode = 403;
     throw err;
   }
@@ -499,68 +360,37 @@ export async function transcribeCallAudio(params: {
 
   const url = String(params.recordingUrl || call.recordingUrl || '').trim();
   if (!url) {
-    const err = new Error('Transkript için ses kaydı URL (recordingUrl) gerekli');
+    const err = new Error('Transkript için ses kaydı URL gerekli');
     (err as Error & { statusCode?: number }).statusCode = 400;
     throw err;
   }
 
-  await prisma.callLog.update({
-    where: { id: call.id },
-    data: { transcriptStatus: 'PENDING' },
-  });
+  await prisma.callLog.update({ where: { id: call.id }, data: { transcriptStatus: 'PENDING' } });
 
   try {
-    const audioRes = await fetch(url);
-    if (!audioRes.ok) {
-      throw new Error(`Ses kaydı indirilemedi (${audioRes.status})`);
-    }
-    const audioBuffer = await audioRes.arrayBuffer();
-    const contentType = audioRes.headers.get('content-type') || 'audio/mpeg';
-    const ext = contentType.includes('wav') ? 'wav' : contentType.includes('ogg') ? 'ogg' : 'mp3';
+    const res = await fetch(`${creds.apiBaseUrl}/ai/transcribe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${creds.clientKey}`,
+        'X-CRDent-Instance': creds.instanceUrl,
+      },
+      body: JSON.stringify({
+        recordingUrl: url,
+        language: params.language || 'tr',
+        durationSec: call.durationSec || 60,
+        referenceId: call.id,
+      }),
+    });
 
-    const aiConfig = await resolveAiConfig();
-    const whisperServerUrl = (aiConfig?.whisperUrl || process.env.WHISPER_SERVER_URL || '').trim().replace(/\/+$/, '');
-    const lang = params.language || 'tr';
-
-    let transcriptText = '';
-    let segments: unknown[] = [];
-
-    if (whisperServerUrl) {
-      const form = new FormData();
-      form.append('audio_file', new Blob([audioBuffer], { type: contentType }), `call.${ext}`);
-      const sttRes = await fetch(`${whisperServerUrl}/asr?output=json&language=${encodeURIComponent(lang)}`, {
-        method: 'POST',
-        body: form,
-      });
-      const sttData: any = await sttRes.json().catch(() => ({}));
-      if (!sttRes.ok) {
-        throw new Error(`Whisper sunucu hatası (${sttRes.status}): ${JSON.stringify(sttData).slice(0, 200)}`);
-      }
-      transcriptText = String(sttData?.text || '').trim();
-      segments = Array.isArray(sttData?.segments) ? sttData.segments : [];
-    } else if (aiConfig?.provider === 'openai' || process.env.OPENAI_API_KEY?.trim()) {
-      const openAiKey = aiConfig?.provider === 'openai' ? aiConfig.apiKey : String(process.env.OPENAI_API_KEY).trim();
-      const form = new FormData();
-      form.append('file', new Blob([audioBuffer], { type: contentType }), `call.${ext}`);
-      form.append('model', 'whisper-1');
-      form.append('language', lang);
-      form.append('response_format', 'verbose_json');
-      const sttRes = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${openAiKey}` },
-        body: form,
-      });
-      const sttData: any = await sttRes.json().catch(() => ({}));
-      if (!sttRes.ok) {
-        throw new Error(`OpenAI Whisper hatası (${sttRes.status}): ${sttData?.error?.message || 'Hata'}`);
-      }
-      transcriptText = String(sttData?.text || '').trim();
-      segments = Array.isArray(sttData?.segments) ? sttData.segments : [];
-    } else {
-      throw new Error('Transkript için WHISPER_SERVER_URL veya OPENAI_API_KEY tanımlı olmalıdır.');
+    const payload: any = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(payload?.message || payload?.error || `Transkript servisi yanıt vermedi (${res.status})`);
     }
 
-    const durationMinutes = Math.max(0.5, Number(((call.durationSec || 60) / 60).toFixed(2)));
+    const transcriptText = String(payload?.data?.transcriptText || '').trim();
+    const segments = Array.isArray(payload?.data?.segments) ? payload.data.segments : [];
+    const durationMinutes = Number(payload?.data?.durationMinutes || Math.max(0.5, Number(((call.durationSec || 60) / 60).toFixed(2))));
 
     await prisma.callLog.update({
       where: { id: call.id },
@@ -572,22 +402,10 @@ export async function transcribeCallAudio(params: {
       },
     });
 
-    await recordUsage({
-      metric: 'STT_MINUTES',
-      quantity: durationMinutes,
-      unit: 'minutes',
-      referenceType: 'CallLog',
-      referenceId: call.id,
-    });
-
+    await recordUsage({ metric: 'STT_MINUTES', quantity: durationMinutes, unit: 'minutes', referenceType: 'CallLog', referenceId: call.id });
     return { transcriptText, segments, durationMinutes };
   } catch (error) {
-    await prisma.callLog
-      .update({
-        where: { id: call.id },
-        data: { transcriptStatus: 'FAILED' },
-      })
-      .catch(() => {});
+    await prisma.callLog.update({ where: { id: call.id }, data: { transcriptStatus: 'FAILED' } }).catch(() => {});
     throw error;
   }
 }
@@ -608,25 +426,12 @@ export type CallAiAnalysisResult = {
 export async function analyzeCallWithAi(callLogId: string): Promise<CallAiAnalysisResult> {
   const gate = await assertFeatureAllowed('aiAnalysis', 'AI_TOKENS');
   if (!gate.allowed) {
-    const err = new Error(gate.reason || 'AI çağrı yorumlama lisans kapsamında değil');
+    const err = new Error(gate.reason || 'AI çağrı yorumlama paketinizde aktif değil.');
     (err as Error & { statusCode?: number }).statusCode = 403;
     throw err;
   }
 
-  const aiConfig = await resolveAiConfig();
-  if (!aiConfig) {
-    const err = new Error('AI sağlayıcısı yapılandırılmamış.');
-    (err as Error & { statusCode?: number }).statusCode = 400;
-    throw err;
-  }
-
-  const call = await prisma.callLog.findUnique({
-    where: { id: callLogId },
-    include: {
-      patient: { select: { name: true, surname: true, hastaNo: true } },
-      lead: { select: { name: true, status: true, source: true } },
-    },
-  });
+  const call = await prisma.callLog.findUnique({ where: { id: callLogId } });
   if (!call) {
     const err = new Error('Çağrı kaydı bulunamadı');
     (err as Error & { statusCode?: number }).statusCode = 404;
@@ -657,14 +462,16 @@ export async function analyzeCallWithAi(callLogId: string): Promise<CallAiAnalys
 Transkript:
 ${call.transcriptText}`;
 
-  const { text, tokensUsed } = await callLlm({
-    config: aiConfig,
+  const { text, tokensUsed } = await callOklivaAi({
+    feature: 'aiAnalysis',
     messages: [
       { role: 'system', content: 'Sen bir diş kliniği çağrı merkezi kalite kontrol ve satış koçu AI ajanısın. Sadece JSON dön.' },
       { role: 'user', content: prompt },
     ],
     jsonMode: true,
     maxTokens: 700,
+    referenceType: 'CallLog',
+    referenceId: call.id,
   });
 
   const fallback: CallAiAnalysisResult = {
@@ -712,20 +519,8 @@ ${call.transcriptText}`;
   });
 
   await Promise.all([
-    recordUsage({
-      metric: 'AI_ANALYSIS',
-      quantity: 1,
-      unit: 'call_analysis',
-      referenceType: 'CallLog',
-      referenceId: call.id,
-    }),
-    recordUsage({
-      metric: 'AI_TOKENS',
-      quantity: tokensUsed,
-      unit: 'tokens',
-      referenceType: 'CallLog',
-      referenceId: call.id,
-    }),
+    recordUsage({ metric: 'AI_ANALYSIS', quantity: 1, unit: 'call_analysis', referenceType: 'CallLog', referenceId: call.id }),
+    recordUsage({ metric: 'AI_TOKENS', quantity: tokensUsed, unit: 'tokens', referenceType: 'CallLog', referenceId: call.id }),
   ]);
 
   return analysis;

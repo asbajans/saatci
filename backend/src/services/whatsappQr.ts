@@ -1,14 +1,6 @@
 import { ChannelSessionStatus, MessagingChannel } from '@prisma/client';
 import { prisma } from '../lib/prisma';
-import { decryptConfig } from '../lib/secrets';
-import { assertFeatureAllowed, getLicenseState, recordUsage } from './oklivaLicense';
-
-export type WaBridgeConfig = {
-  baseUrl: string;
-  apiKey: string;
-  webhookSecret?: string;
-  webhookUrl: string;
-};
+import { assertFeatureAllowed, getOklivaClientCredentials, recordUsage } from './oklivaLicense';
 
 export type WaQrSessionStatus = {
   channelId: string;
@@ -24,114 +16,44 @@ export type WaQrSessionStatus = {
   queuedCount: number;
 };
 
-function sanitizeSessionName(raw: string) {
-  const cleaned = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_|_$/g, '');
-  return cleaned.slice(0, 48) || `saatci_wa_${Date.now()}`;
-}
-
-export async function resolveWaBridgeConfig(channel?: MessagingChannel | null): Promise<WaBridgeConfig> {
-  let baseUrl = String(process.env.WA_BRIDGE_URL || 'http://wa-bridge:8080').trim().replace(/\/+$/, '');
-  let apiKey = String(process.env.WA_BRIDGE_API_KEY || '').trim();
-  let webhookSecret = String(process.env.WA_BRIDGE_WEBHOOK_SECRET || '').trim();
-
-  if (channel?.integrationId) {
-    const integration = await prisma.integration.findUnique({ where: { id: channel.integrationId } });
-    if (integration) {
-      const cfg = decryptConfig(integration.config);
-      if (cfg.baseUrl) baseUrl = String(cfg.baseUrl).trim().replace(/\/+$/, '');
-      if (cfg.apiKey) apiKey = String(cfg.apiKey).trim();
-      if (cfg.webhookSecret) webhookSecret = String(cfg.webhookSecret).trim();
-    }
-  } else {
-    const integration = await prisma.integration.findFirst({
-      where: { type: 'WHATSAPP_QR' as any, isActive: true },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (integration) {
-      const cfg = decryptConfig(integration.config);
-      if (cfg.baseUrl) baseUrl = String(cfg.baseUrl).trim().replace(/\/+$/, '');
-      if (cfg.apiKey) apiKey = String(cfg.apiKey).trim();
-      if (cfg.webhookSecret) webhookSecret = String(cfg.webhookSecret).trim();
-    }
+async function oklivaWaRequest<T = any>(method: string, path: string, body?: unknown, timeoutMs = 20000): Promise<T> {
+  const creds = await getOklivaClientCredentials();
+  if (!creds.clientKey) {
+    const err = new Error('WhatsApp QR bağlantısı için önce Ayarlar → Lisans ekranından lisans anahtarınızı girin.');
+    (err as Error & { statusCode?: number }).statusCode = 403;
+    throw err;
   }
 
-  const internalBase = String(
-    process.env.WA_BRIDGE_WEBHOOK_BASE_URL ||
-      process.env.INTERNAL_BACKEND_URL ||
-      'http://backend:3001'
-  )
-    .trim()
-    .replace(/\/+$/, '');
-
-  return {
-    baseUrl,
-    apiKey,
-    webhookSecret: webhookSecret || undefined,
-    webhookUrl: `${internalBase}/api/webhooks/whatsapp-qr`,
-  };
-}
-
-async function bridgeRequest<T = any>(
-  cfg: WaBridgeConfig,
-  method: string,
-  path: string,
-  body?: unknown,
-  timeoutMs = 15000
-): Promise<T> {
-  const url = `${cfg.baseUrl}/${path.replace(/^\/+/, '')}`;
+  const url = `${creds.apiBaseUrl}/whatsapp-qr/${path.replace(/^\/+/, '')}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (cfg.apiKey) headers.apikey = cfg.apiKey;
-    const response = await fetch(url, {
+    const res = await fetch(url, {
       method,
-      headers,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${creds.clientKey}`,
+        'X-CRDent-Instance': creds.instanceUrl,
+      },
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
-    const text = await response.text();
-    let data: any = {};
+    const text = await res.text();
+    let payload: any = {};
     try {
-      data = text ? JSON.parse(text) : {};
+      payload = text ? JSON.parse(text) : {};
     } catch {
-      data = { raw: text };
+      payload = { message: text.slice(0, 200) };
     }
-    if (!response.ok) {
-      throw new Error(`WA Bridge (${response.status}): ${data?.message || data?.error || text.slice(0, 240)}`);
+    if (!res.ok) {
+      const err = new Error(payload?.message || payload?.error || `WhatsApp servisi yanıt vermedi (${res.status})`);
+      (err as Error & { statusCode?: number }).statusCode = res.status;
+      throw err;
     }
-    return data as T;
+    return (payload?.data ?? payload) as T;
   } finally {
     clearTimeout(timer);
   }
-}
-
-function findFirstString(obj: any, keys: string[]): string | null {
-  if (!obj) return null;
-  if (typeof obj === 'string') return obj;
-  if (Array.isArray(obj)) {
-    for (const item of obj) {
-      const found = findFirstString(item, keys);
-      if (found) return found;
-    }
-    return null;
-  }
-  if (typeof obj === 'object') {
-    for (const key of keys) {
-      if (typeof obj[key] === 'string' && obj[key].trim()) return obj[key].trim();
-    }
-    for (const val of Object.values(obj)) {
-      const found = findFirstString(val, keys);
-      if (found) return found;
-    }
-  }
-  return null;
 }
 
 export function mapBridgeState(raw?: string | null): ChannelSessionStatus {
@@ -155,175 +77,73 @@ export function buildQrImageUrl(qrCode?: string | null, qrBase64?: string | null
   return null;
 }
 
-export async function checkBridgeHealth(channel?: MessagingChannel | null): Promise<{ online: boolean; baseUrl: string; error?: string }> {
-  const cfg = await resolveWaBridgeConfig(channel);
-  try {
-    await bridgeRequest(cfg, 'GET', 'instance/fetchInstances', undefined, 5000);
-    return { online: true, baseUrl: cfg.baseUrl };
-  } catch (err) {
-    return {
-      online: false,
-      baseUrl: cfg.baseUrl,
-      error: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
+export async function ensureQuickWaQrChannel(): Promise<MessagingChannel> {
+  const existing = await prisma.messagingChannel.findFirst({
+    where: { type: 'WHATSAPP', provider: 'WA_QR_BRIDGE' },
+    orderBy: { createdAt: 'asc' },
+  });
+  if (existing) return existing;
 
-async function configureInstanceWebhook(cfg: WaBridgeConfig, sessionId: string) {
-  await bridgeRequest(cfg, 'POST', `webhook/set/${encodeURIComponent(sessionId)}`, {
-    webhook: {
-      enabled: true,
-      url: cfg.webhookUrl,
-      byEvents: false,
-      base64: false,
-      headers: cfg.webhookSecret ? { 'x-wa-bridge-secret': cfg.webhookSecret } : undefined,
-      events: ['MESSAGES_UPSERT', 'MESSAGES_UPDATE', 'CONNECTION_UPDATE', 'QRCODE_UPDATED'],
+  return prisma.messagingChannel.create({
+    data: {
+      type: 'WHATSAPP',
+      provider: 'WA_QR_BRIDGE',
+      name: 'WhatsApp (QR)',
+      externalId: 'okliva_whatsapp_qr',
+      sessionId: 'okliva_whatsapp_qr',
+      sessionStatus: 'IDLE',
+      autoCreateLead: true,
+      isActive: true,
     },
   });
 }
 
+export async function checkBridgeHealth(): Promise<{ online: boolean; error?: string }> {
+  try {
+    const resp = await oklivaWaRequest<{ bridgeOnline?: boolean }>('GET', 'status', undefined, 6000);
+    return { online: resp.bridgeOnline !== false };
+  } catch (err) {
+    return { online: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export async function startOrReconnectWaQrSession(params: {
-  channelId: string;
+  channelId?: string;
   forceReset?: boolean;
 }): Promise<WaQrSessionStatus> {
   const gate = await assertFeatureAllowed('whatsappQr');
   if (!gate.allowed) {
-    const err = new Error(gate.reason || 'WhatsApp QR modülü lisans kapsamında değil');
+    const err = new Error(gate.reason || 'WhatsApp QR modülü paketinizde aktif değil.');
     (err as Error & { statusCode?: number }).statusCode = 403;
     throw err;
   }
 
-  const channel = await prisma.messagingChannel.findUnique({ where: { id: params.channelId } });
+  const channel = params.channelId
+    ? await prisma.messagingChannel.findUnique({ where: { id: params.channelId } })
+    : await ensureQuickWaQrChannel();
+
   if (!channel) {
-    const err = new Error('Kanal bulunamadı');
+    const err = new Error('WhatsApp kanalı bulunamadı');
     (err as Error & { statusCode?: number }).statusCode = 404;
     throw err;
   }
 
-  const license = await getLicenseState();
-  if (license.quotas.whatsappSessionsLimit && license.quotas.whatsappSessionsLimit > 0) {
-    const activeQrCount = await prisma.messagingChannel.count({
-      where: {
-        provider: 'WA_QR_BRIDGE',
-        isActive: true,
-        sessionStatus: 'CONNECTED',
-        id: { not: channel.id },
-      },
-    });
-    if (activeQrCount >= license.quotas.whatsappSessionsLimit) {
-      const err = new Error(
-        `WhatsApp QR aktif oturum kotası doldu (${activeQrCount}/${license.quotas.whatsappSessionsLimit}).`
-      );
-      (err as Error & { statusCode?: number }).statusCode = 403;
-      throw err;
-    }
-  }
+  const resp = await oklivaWaRequest<{
+    sessionId: string;
+    status: string;
+    qrCode: string | null;
+    qrImageUrl: string | null;
+    bridgeOnline: boolean;
+  }>('POST', 'connect', { forceReset: Boolean(params.forceReset) }, 25000);
 
-  const sessionId = sanitizeSessionName(channel.sessionId || channel.externalId || `wa_${channel.id.slice(0, 8)}`);
-  const cfg = await resolveWaBridgeConfig(channel);
-
-  // Check if already connected when not forcing reset (preserves session without losing state)
-  if (!params.forceReset) {
-    try {
-      const stateResp = await bridgeRequest(cfg, 'GET', `instance/connectionState/${encodeURIComponent(sessionId)}`, undefined, 6000);
-      const rawState = findFirstString(stateResp, ['state', 'status', 'connectionStatus']);
-      const mapped = mapBridgeState(rawState);
-      if (mapped === 'CONNECTED') {
-        await configureInstanceWebhook(cfg, sessionId).catch(() => {});
-        const updated = await prisma.messagingChannel.update({
-          where: { id: channel.id },
-          data: {
-            provider: 'WA_QR_BRIDGE',
-            sessionId,
-            sessionStatus: 'CONNECTED',
-            qrCode: null,
-            lastConnectedAt: new Date(),
-          },
-        });
-        const queuedCount = await prisma.message.count({
-          where: { conversation: { channelId: channel.id }, status: 'QUEUED', direction: 'OUTBOUND' },
-        });
-        return {
-          channelId: updated.id,
-          sessionId,
-          status: 'CONNECTED',
-          qrCode: null,
-          qrImageUrl: null,
-          bridgeOnline: true,
-          phoneNumber: updated.phoneNumber,
-          lastConnectedAt: updated.lastConnectedAt?.toISOString() || null,
-          lastDisconnectedAt: updated.lastDisconnectedAt?.toISOString() || null,
-          lastSyncAt: updated.lastSyncAt?.toISOString() || null,
-          queuedCount,
-        };
-      }
-    } catch {
-      // Instance does not exist yet or is offline; proceed to create/connect
-    }
-  } else {
-    try {
-      await bridgeRequest(cfg, 'DELETE', `instance/delete/${encodeURIComponent(sessionId)}`, undefined, 8000);
-      await new Promise((r) => setTimeout(r, 600));
-    } catch {
-      // ignore if not found
-    }
-  }
-
-  // Create instance if needed (ignore "already exists" error so session files remain intact)
-  try {
-    await bridgeRequest(cfg, 'POST', 'instance/create', {
-      instanceName: sessionId,
-      integration: 'WHATSAPP-BAILEYS',
-      qrcode: true,
-      syncFullHistory: false,
-      groupsIgnore: true,
-    });
-    await new Promise((r) => setTimeout(r, 1500));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!/already|exist|in use/i.test(msg)) {
-      throw err;
-    }
-  }
-
-  await configureInstanceWebhook(cfg, sessionId).catch((err) => {
-    console.warn('[wa-qr] webhook ayarlanamadı:', err instanceof Error ? err.message : String(err));
-  });
-
-  // Poll up to 10s for QR or immediate reconnect
-  let qrCode: string | null = null;
-  let qrBase64: string | null = null;
-  let status: ChannelSessionStatus = 'CONNECTING';
-
-  for (let i = 0; i < 8; i += 1) {
-    try {
-      const connectResp = await bridgeRequest(cfg, 'GET', `instance/connect/${encodeURIComponent(sessionId)}`, undefined, 8000);
-      qrCode = findFirstString(connectResp, ['code', 'qrcode', 'qr', 'qrCode']);
-      qrBase64 = findFirstString(connectResp, ['base64', 'qrBase64', 'qrcodeBase64']);
-      const rawState = findFirstString(connectResp, ['state', 'status', 'connectionStatus']);
-      const mapped = mapBridgeState(rawState);
-      if (mapped === 'CONNECTED') {
-        status = 'CONNECTED';
-        break;
-      }
-      if (qrBase64 || qrCode) {
-        status = 'QR_READY';
-        break;
-      }
-    } catch {
-      // wait and retry
-    }
-    await new Promise((r) => setTimeout(r, 1200));
-  }
-
-  const storedQr = qrBase64 ? buildQrImageUrl(qrCode, qrBase64) : qrCode;
+  const status = mapBridgeState(resp.status);
   const updated = await prisma.messagingChannel.update({
     where: { id: channel.id },
     data: {
       provider: 'WA_QR_BRIDGE',
-      sessionId,
+      sessionId: resp.sessionId || channel.sessionId,
       sessionStatus: status,
-      qrCode: status === 'CONNECTED' ? null : storedQr,
+      qrCode: status === 'CONNECTED' ? null : resp.qrImageUrl || resp.qrCode || null,
       qrUpdatedAt: status === 'QR_READY' ? new Date() : channel.qrUpdatedAt,
       ...(status === 'CONNECTED' ? { lastConnectedAt: new Date() } : {}),
     },
@@ -335,11 +155,11 @@ export async function startOrReconnectWaQrSession(params: {
 
   return {
     channelId: updated.id,
-    sessionId,
+    sessionId: updated.sessionId || resp.sessionId,
     status,
-    qrCode: status === 'CONNECTED' ? null : qrCode,
-    qrImageUrl: status === 'CONNECTED' ? null : buildQrImageUrl(qrCode, qrBase64),
-    bridgeOnline: true,
+    qrCode: status === 'CONNECTED' ? null : resp.qrCode,
+    qrImageUrl: status === 'CONNECTED' ? null : resp.qrImageUrl || buildQrImageUrl(resp.qrCode),
+    bridgeOnline: resp.bridgeOnline !== false,
     phoneNumber: updated.phoneNumber,
     lastConnectedAt: updated.lastConnectedAt?.toISOString() || null,
     lastDisconnectedAt: updated.lastDisconnectedAt?.toISOString() || null,
@@ -348,24 +168,29 @@ export async function startOrReconnectWaQrSession(params: {
   };
 }
 
-export async function getWaQrSessionStatus(channelId: string): Promise<WaQrSessionStatus> {
-  const channel = await prisma.messagingChannel.findUnique({ where: { id: channelId } });
+export async function getWaQrSessionStatus(channelId?: string): Promise<WaQrSessionStatus> {
+  const channel = channelId
+    ? await prisma.messagingChannel.findUnique({ where: { id: channelId } })
+    : await ensureQuickWaQrChannel();
+
   if (!channel) {
-    const err = new Error('Kanal bulunamadı');
+    const err = new Error('WhatsApp kanalı bulunamadı');
     (err as Error & { statusCode?: number }).statusCode = 404;
     throw err;
   }
 
-  const sessionId = sanitizeSessionName(channel.sessionId || channel.externalId || `wa_${channel.id.slice(0, 8)}`);
-  const cfg = await resolveWaBridgeConfig(channel);
   const queuedCount = await prisma.message.count({
     where: { conversation: { channelId: channel.id }, status: 'QUEUED', direction: 'OUTBOUND' },
   });
 
   try {
-    const stateResp = await bridgeRequest(cfg, 'GET', `instance/connectionState/${encodeURIComponent(sessionId)}`, undefined, 6000);
-    const rawState = findFirstString(stateResp, ['state', 'status', 'connectionStatus']);
-    let status = mapBridgeState(rawState);
+    const resp = await oklivaWaRequest<{ sessionId: string; status: string; bridgeOnline: boolean }>(
+      'GET',
+      'status',
+      undefined,
+      8000
+    );
+    let status = mapBridgeState(resp.status);
     let qrCode = channel.qrCode;
     let qrImageUrl = buildQrImageUrl(channel.qrCode);
 
@@ -375,31 +200,34 @@ export async function getWaQrSessionStatus(channelId: string): Promise<WaQrSessi
       if (channel.sessionStatus !== 'CONNECTED') {
         await prisma.messagingChannel.update({
           where: { id: channel.id },
-          data: { sessionStatus: 'CONNECTED', qrCode: null, lastConnectedAt: new Date() },
-        });
-      }
-    } else if (status === 'CONNECTING' || status === 'DISCONNECTED' || status === 'IDLE') {
-      if (channel.qrCode && channel.qrUpdatedAt && Date.now() - channel.qrUpdatedAt.getTime() < 90_000) {
-        status = 'QR_READY';
-      }
-      if (channel.sessionStatus !== status) {
-        await prisma.messagingChannel.update({
-          where: { id: channel.id },
           data: {
-            sessionStatus: status,
-            ...(status === 'DISCONNECTED' ? { lastDisconnectedAt: new Date() } : {}),
+            sessionId: resp.sessionId || channel.sessionId,
+            sessionStatus: 'CONNECTED',
+            qrCode: null,
+            lastConnectedAt: new Date(),
           },
         });
       }
+    } else if (channel.qrCode && channel.qrUpdatedAt && Date.now() - channel.qrUpdatedAt.getTime() < 90_000) {
+      status = 'QR_READY';
+    } else if (channel.sessionStatus !== status) {
+      await prisma.messagingChannel.update({
+        where: { id: channel.id },
+        data: {
+          sessionId: resp.sessionId || channel.sessionId,
+          sessionStatus: status,
+          ...(status === 'DISCONNECTED' ? { lastDisconnectedAt: new Date() } : {}),
+        },
+      });
     }
 
     return {
       channelId: channel.id,
-      sessionId,
+      sessionId: resp.sessionId || channel.sessionId || 'okliva_whatsapp_qr',
       status,
       qrCode,
       qrImageUrl,
-      bridgeOnline: true,
+      bridgeOnline: resp.bridgeOnline !== false,
       phoneNumber: channel.phoneNumber,
       lastConnectedAt: channel.lastConnectedAt?.toISOString() || null,
       lastDisconnectedAt: channel.lastDisconnectedAt?.toISOString() || null,
@@ -409,7 +237,7 @@ export async function getWaQrSessionStatus(channelId: string): Promise<WaQrSessi
   } catch {
     return {
       channelId: channel.id,
-      sessionId,
+      sessionId: channel.sessionId || 'okliva_whatsapp_qr',
       status: channel.sessionStatus,
       qrCode: channel.qrCode,
       qrImageUrl: buildQrImageUrl(channel.qrCode),
@@ -423,26 +251,13 @@ export async function getWaQrSessionStatus(channelId: string): Promise<WaQrSessi
   }
 }
 
-export async function disconnectWaQrSession(channelId: string) {
-  const channel = await prisma.messagingChannel.findUnique({ where: { id: channelId } });
-  if (!channel) {
-    const err = new Error('Kanal bulunamadı');
-    (err as Error & { statusCode?: number }).statusCode = 404;
-    throw err;
-  }
-  const sessionId = sanitizeSessionName(channel.sessionId || channel.externalId);
-  const cfg = await resolveWaBridgeConfig(channel);
+export async function disconnectWaQrSession(channelId?: string) {
+  const channel = channelId
+    ? await prisma.messagingChannel.findUnique({ where: { id: channelId } })
+    : await ensureQuickWaQrChannel();
+  if (!channel) return;
 
-  try {
-    await bridgeRequest(cfg, 'DELETE', `instance/logout/${encodeURIComponent(sessionId)}`, undefined, 8000);
-  } catch {
-    try {
-      await bridgeRequest(cfg, 'POST', `instance/logout/${encodeURIComponent(sessionId)}`, undefined, 8000);
-    } catch {
-      // already logged out
-    }
-  }
-
+  await oklivaWaRequest('POST', 'disconnect', {}, 10000).catch(() => {});
   await prisma.messagingChannel.update({
     where: { id: channel.id },
     data: {
@@ -458,20 +273,13 @@ export async function sendWaQrText(params: {
   recipient: string;
   text: string;
 }): Promise<{ externalId: string | null; response: unknown }> {
-  const sessionId = sanitizeSessionName(params.channel.sessionId || params.channel.externalId);
-  const cfg = await resolveWaBridgeConfig(params.channel);
   const number = params.recipient.replace(/@.*/, '').replace(/\D/g, '');
-  if (!number) {
-    throw new Error('Geçersiz WhatsApp alıcı numarası');
-  }
+  if (!number) throw new Error('Geçersiz WhatsApp alıcı numarası');
 
-  const response = await bridgeRequest<any>(cfg, 'POST', `message/sendText/${encodeURIComponent(sessionId)}`, {
-    number,
+  const sent = await oklivaWaRequest<{ externalId: string | null; response: unknown }>('POST', 'send', {
+    to: number,
     text: params.text,
-    delay: 600,
   });
-
-  const externalId = response?.key?.id || response?.id || response?.messageId || null;
 
   await recordUsage({
     metric: 'WHATSAPP_QR_MESSAGE',
@@ -481,10 +289,7 @@ export async function sendWaQrText(params: {
     referenceId: params.channel.id,
   });
 
-  return {
-    externalId: externalId ? String(externalId) : null,
-    response,
-  };
+  return sent;
 }
 
 export type ParsedWaQrWebhook = {
@@ -507,6 +312,28 @@ export type ParsedWaQrWebhook = {
     status: 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
   }>;
 };
+
+function findFirstString(obj: any, keys: string[]): string | null {
+  if (!obj) return null;
+  if (typeof obj === 'string') return obj;
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      const f = findFirstString(item, keys);
+      if (f) return f;
+    }
+    return null;
+  }
+  if (typeof obj === 'object') {
+    for (const key of keys) {
+      if (typeof obj[key] === 'string' && obj[key].trim()) return obj[key].trim();
+    }
+    for (const v of Object.values(obj)) {
+      const f = findFirstString(v, keys);
+      if (f) return f;
+    }
+  }
+  return null;
+}
 
 function extractEvolutionMessageContent(item: any) {
   const msg = item?.message || {};
@@ -556,11 +383,7 @@ function extractEvolutionMessageContent(item: any) {
 export function parseWaQrWebhook(body: any): ParsedWaQrWebhook {
   const instanceName = String(body?.instance || body?.data?.instance || body?.instanceName || '').trim();
   const eventName = String(body?.event || body?.eventType || '').toLowerCase();
-  const result: ParsedWaQrWebhook = {
-    instanceName,
-    messages: [],
-    statuses: [],
-  };
+  const result: ParsedWaQrWebhook = { instanceName, messages: [], statuses: [] };
 
   if (eventName.includes('qrcode')) {
     const qrBase64 = findFirstString(body?.data || body, ['base64', 'qrBase64']);
@@ -638,32 +461,11 @@ export function parseWaQrWebhook(body: any): ParsedWaQrWebhook {
   return result;
 }
 
-export async function fetchRecentBridgeMessages(channel: MessagingChannel, limit = 100) {
-  const sessionId = sanitizeSessionName(channel.sessionId || channel.externalId);
-  const cfg = await resolveWaBridgeConfig(channel);
-  const data = await bridgeRequest<any>(
-    cfg,
-    'POST',
-    `chat/findMessages/${encodeURIComponent(sessionId)}`,
-    {
-      where: {},
-      page: 1,
-      offset: limit,
-    },
-    15000
-  );
-
-  const records = Array.isArray(data?.messages?.records)
-    ? data.messages.records
-    : Array.isArray(data?.records)
-      ? data.records
-      : Array.isArray(data)
-        ? data
-        : [];
-
+export async function fetchRecentBridgeMessages(_channel: MessagingChannel, limit = 80) {
+  const data = await oklivaWaRequest<{ records: any[]; instanceName?: string }>('POST', 'messages', { limit }, 20000);
   return parseWaQrWebhook({
     event: 'messages.upsert',
-    instance: sessionId,
-    data: records,
+    instance: data.instanceName || 'okliva_whatsapp_qr',
+    data: data.records || [],
   }).messages;
 }
