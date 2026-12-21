@@ -5,6 +5,9 @@ import { decryptConfig, encryptConfig } from '../lib/secrets';
 export type LicenseFeature =
   | 'whatsappQr'
   | 'messagingApi'
+  | 'metaMessaging'
+  | 'metaLeadAdsCapi'
+  | 'aiAdsManager'
   | 'aiAutoReply'
   | 'aiTranscript'
   | 'aiAnalysis'
@@ -17,7 +20,10 @@ export type UsageMetric =
   | 'AI_ANALYSIS'
   | 'STT_MINUTES'
   | 'PBX_CALL_MINUTES'
-  | 'WHATSAPP_QR_MESSAGE';
+  | 'WHATSAPP_QR_MESSAGE'
+  | 'META_MESSAGE'
+  | 'META_CAPI_EVENT'
+  | 'META_ADS_SYNC';
 
 export type LicenseEntitlements = Record<LicenseFeature, boolean>;
 
@@ -27,11 +33,16 @@ export type LicenseQuotas = {
   transcriptMinutesLimit: number | null;
   callMinutesLimit: number | null;
   whatsappSessionsLimit: number | null;
+  metaMessagesLimit: number | null;
+  metaCapiEventsLimit: number | null;
 };
 
 const DEFAULT_ENTITLEMENTS: LicenseEntitlements = {
   whatsappQr: true,
   messagingApi: true,
+  metaMessaging: true,
+  metaLeadAdsCapi: true,
+  aiAdsManager: true,
   aiAutoReply: true,
   aiTranscript: true,
   aiAnalysis: true,
@@ -45,6 +56,8 @@ const DEFAULT_QUOTAS: LicenseQuotas = {
   transcriptMinutesLimit: null,
   callMinutesLimit: null,
   whatsappSessionsLimit: 3,
+  metaMessagesLimit: null,
+  metaCapiEventsLimit: null,
 };
 
 const GRACE_HOURS = Math.max(1, Number(process.env.OKLIVA_GRACE_HOURS || 72));
@@ -125,6 +138,8 @@ function normalizeQuotas(raw: unknown): LicenseQuotas {
     transcriptMinutesLimit: numOrNull(obj.transcriptMinutesLimit, DEFAULT_QUOTAS.transcriptMinutesLimit),
     callMinutesLimit: numOrNull(obj.callMinutesLimit, DEFAULT_QUOTAS.callMinutesLimit),
     whatsappSessionsLimit: numOrNull(obj.whatsappSessionsLimit, DEFAULT_QUOTAS.whatsappSessionsLimit),
+    metaMessagesLimit: numOrNull(obj.metaMessagesLimit, DEFAULT_QUOTAS.metaMessagesLimit),
+    metaCapiEventsLimit: numOrNull(obj.metaCapiEventsLimit, DEFAULT_QUOTAS.metaCapiEventsLimit),
   };
 }
 
@@ -141,6 +156,9 @@ export async function getLocalMonthlyUsage(): Promise<Record<UsageMetric, number
     STT_MINUTES: 0,
     PBX_CALL_MINUTES: 0,
     WHATSAPP_QR_MESSAGE: 0,
+    META_MESSAGE: 0,
+    META_CAPI_EVENT: 0,
+    META_ADS_SYNC: 0,
   };
   try {
     const grouped = await prisma.usageMeterEvent.groupBy({

@@ -244,7 +244,7 @@ export type TariffItem = {
 };
 
 export type MessagingChannelType = 'WHATSAPP' | 'MESSENGER' | 'INSTAGRAM' | 'SMS' | 'EMAIL' | 'WEBCHAT';
-export type MessagingProvider = 'META_CLOUD' | 'WA_QR_BRIDGE' | 'TWILIO_SMS' | 'SMTP_EMAIL' | 'CUSTOM_WEBHOOK';
+export type MessagingProvider = 'META_CLOUD' | 'OKLIVA_META_HUB' | 'WA_QR_BRIDGE' | 'TWILIO_SMS' | 'SMTP_EMAIL' | 'CUSTOM_WEBHOOK';
 export type ChannelSessionStatus = 'IDLE' | 'QR_READY' | 'CONNECTING' | 'CONNECTED' | 'DISCONNECTED' | 'ERROR';
 export type ConversationStatus = 'OPEN' | 'PENDING' | 'CLOSED';
 export type MessageStatus = 'RECEIVED' | 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
@@ -338,6 +338,9 @@ export type Conversation = {
   lastMessagePreview?: string | null;
   unreadCount: number;
   aiAutoReply?: boolean | null;
+  aiPausedUntil?: string | null;
+  needsHumanAttention?: boolean;
+  aiHandoffReason?: string | null;
   aiSummary?: string | null;
   aiSentiment?: string | null;
   aiIntent?: string | null;
@@ -374,6 +377,9 @@ export type MessagingContext = {
     lastMessagePreview?: string | null;
     externalThreadId: string;
     aiAutoReply?: boolean | null;
+    aiPausedUntil?: string | null;
+    needsHumanAttention?: boolean;
+    aiHandoffReason?: string | null;
     aiSummary?: string | null;
     aiSentiment?: string | null;
     aiIntent?: string | null;
@@ -519,6 +525,9 @@ export type LicenseState = {
   entitlements: {
     whatsappQr: boolean;
     messagingApi: boolean;
+    metaMessaging?: boolean;
+    metaLeadAdsCapi?: boolean;
+    aiAdsManager?: boolean;
     aiAutoReply: boolean;
     aiTranscript: boolean;
     aiAnalysis: boolean;

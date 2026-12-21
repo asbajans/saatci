@@ -3,6 +3,7 @@ import { ConversionEventType, IntegrationType, LeadStatus, Prisma, TrackingStatu
 import { prisma } from './prisma';
 import { decryptConfig } from './secrets';
 import { graphRequest } from './graph';
+import { getAutomationSettings, metaHubSendCapiEvent } from '../services/metaHubClient';
 
 const OUTBOUND_TYPES: IntegrationType[] = [
   IntegrationType.META_CAPI,
@@ -141,6 +142,10 @@ async function sendToIntegration(
 
   switch (integration.type) {
     case IntegrationType.META_CAPI: {
+      const auto = await getAutomationSettings();
+      if (auto.metaHubMode === 'HUB') {
+        return { skipped: true, reason: 'Okliva Meta Hub modu aktif (yerel CAPI pasif)' };
+      }
       const pixelId = String(config.pixelId || '').trim();
       const accessToken = String(config.accessToken || '').trim();
       if (!pixelId || !accessToken) {
@@ -453,7 +458,73 @@ export async function logConversionEvent(context: TrackingContext) {
     console.error('[tracking] dönüşüm olayı dağıtılamadı', error);
   }
 
+  try {
+    const auto = await getAutomationSettings();
+    if (auto.metaHubMode === 'HUB' || auto.metaHubMode === 'DUAL') {
+      void sendEventToMetaHubCapi(event.id, auto.metaHubTestEventCode || undefined).catch((err) =>
+        console.warn('[tracking] Okliva Meta Hub CAPI gönderilemedi:', err instanceof Error ? err.message : String(err))
+      );
+    }
+  } catch {
+    // ignore settings error
+  }
+
   return event;
+}
+
+async function sendEventToMetaHubCapi(eventId: string, testEventCode?: string) {
+  const event = await prisma.conversionEvent.findUnique({
+    where: { id: eventId },
+    include: {
+      lead: {
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          email: true,
+          externalId: true,
+          source: true,
+          utmSource: true,
+          utmMedium: true,
+          utmCampaign: true,
+        },
+      },
+      campaign: { select: { id: true, name: true, externalId: true } },
+    },
+  });
+  if (!event) return;
+  const patient = event.patientId
+    ? await prisma.patient.findUnique({
+        where: { id: event.patientId },
+        select: { id: true, name: true, surname: true, phone: true, email: true },
+      })
+    : null;
+  const fullName = event.lead?.name || (patient ? `${patient.name} ${patient.surname}` : '');
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  await metaHubSendCapiEvent({
+    eventName: META_EVENT_NAMES[event.type],
+    eventTime: Math.floor(event.createdAt.getTime() / 1000),
+    eventId: event.id,
+    leadEventSource: 'Okliva',
+    testEventCode,
+    value: event.value !== null && event.value !== undefined ? Number(event.value) : undefined,
+    currency: event.currency || 'TRY',
+    customData: {
+      campaign_id: event.campaign?.externalId || event.campaign?.id || event.campaignId || undefined,
+      campaign_name: event.campaign?.name || undefined,
+      utm_source: event.lead?.utmSource || undefined,
+      utm_medium: event.lead?.utmMedium || undefined,
+      utm_campaign: event.lead?.utmCampaign || undefined,
+    },
+    userData: {
+      email: event.lead?.email || patient?.email || null,
+      phone: event.lead?.phone || patient?.phone || null,
+      firstName: parts[0] || null,
+      lastName: parts.length > 1 ? parts.slice(1).join(' ') : null,
+      leadId: event.lead?.externalId && event.lead.source === 'Meta Lead Ads' ? String(event.lead.externalId) : null,
+      externalId: event.lead?.id || patient?.id || event.id,
+    },
+  });
 }
 
 export async function resolveCampaignId(params: {

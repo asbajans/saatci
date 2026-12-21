@@ -17,6 +17,7 @@ import {
 import { ingestMessage, isMessagingEnabled, markConversationRead, updateMessageStatuses } from '../lib/messaging';
 import { ensureQuickWaQrChannel, fetchRecentBridgeMessages, parseWaQrWebhook } from '../services/whatsappQr';
 import { getOklivaClientCredentials } from '../services/oklivaLicense';
+import { ensureHubMessagingChannel, ingestHubLeadRecord } from '../services/metaHubClient';
 import { flushQueuedMessages } from '../services/channelProviders';
 import { ingestPbxEvent } from '../services/pbxService';
 
@@ -748,6 +749,85 @@ router.post('/whatsapp-qr', async (req: Request, res: Response) => {
   }
   res.sendStatus(200);
   processInBackground(processWhatsAppQrWebhook(req.body));
+});
+
+// Centralized Okliva Meta Hub Webhook Receiver (Dual-Mode / Hub Mode)
+async function processMetaHubWebhook(envelope: any) {
+  const enrichedLeads = Array.isArray(envelope?.enrichedLeads) ? envelope.enrichedLeads : [];
+  for (const item of enrichedLeads) {
+    try {
+      const outcome = await ingestHubLeadRecord(item);
+      await logInbound('META_HUB_LEAD_ADS', String(item?.leadgenId || '') || null, item, {
+        status: outcome.created ? 'PROCESSED' : 'IGNORED',
+        error: outcome.created ? undefined : 'Mükerrer veya telefon eksik',
+        leadId: outcome.leadId,
+      });
+    } catch (err) {
+      await logInbound('META_HUB_LEAD_ADS', String(item?.leadgenId || '') || null, item, {
+        status: 'FAILED',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const payload = envelope?.payload;
+  const object = String(envelope?.object || payload?.object || '');
+  const entries = Array.isArray(payload?.entry) ? payload.entry : [];
+
+  if (object === 'page') {
+    for (const entry of entries) {
+      if (entry?.id) {
+        await ensureHubMessagingChannel('MESSENGER', String(entry.id)).catch(() => {});
+      }
+    }
+    const hasMessaging = entries.some((entry: any) => Array.isArray(entry?.messaging) && entry.messaging.length > 0);
+    if (hasMessaging) {
+      await processMessaging(payload, 'META_MESSENGER');
+    }
+    return;
+  }
+
+  if (object === 'instagram') {
+    for (const entry of entries) {
+      if (entry?.id) {
+        await ensureHubMessagingChannel('INSTAGRAM', String(entry.id)).catch(() => {});
+      }
+    }
+    await processMessaging(payload, 'INSTAGRAM_DM');
+    return;
+  }
+
+  if (object === 'whatsapp_business_account') {
+    for (const entry of entries) {
+      for (const change of Array.isArray(entry?.changes) ? entry.changes : []) {
+        const pnId = change?.value?.metadata?.phone_number_id;
+        if (pnId) {
+          await ensureHubMessagingChannel('WHATSAPP', String(pnId)).catch(() => {});
+        }
+      }
+    }
+    await processWhatsApp(payload);
+  }
+}
+
+router.post('/meta-hub', async (req: Request, res: Response) => {
+  const creds = await getOklivaClientCredentials().catch(() => ({ clientKey: '' }));
+  const incomingKey = String(req.headers['x-okliva-client-key'] || '').trim();
+  if (!creds.clientKey || !incomingKey || incomingKey !== creds.clientKey) {
+    return res.status(403).json({ success: false, message: 'Geçersiz Okliva Hub lisans anahtarı' });
+  }
+  const sigHeader = String(req.headers['x-okliva-hub-signature'] || '').trim();
+  const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+  if (sigHeader && rawBody) {
+    const expected = `sha256=${crypto.createHmac('sha256', creds.clientKey).update(rawBody).digest('hex')}`;
+    const a = Buffer.from(sigHeader);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return res.status(403).json({ success: false, message: 'Okliva Hub imzası doğrulanamadı' });
+    }
+  }
+  res.sendStatus(200);
+  processInBackground(processMetaHubWebhook(req.body));
 });
 
 // Twilio Inbound SMS Webhook

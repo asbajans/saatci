@@ -8,6 +8,9 @@ import { LicenseState } from '../../types';
 const MODULE_LABELS: Record<keyof LicenseState['entitlements'], string> = {
   whatsappQr: 'WhatsApp (QR)',
   messagingApi: 'Sosyal Medya Mesajlaşma',
+  metaMessaging: 'Meta Hub (WA Cloud / IG / Messenger)',
+  metaLeadAdsCapi: 'Meta Lead Ads & CAPI (CRM)',
+  aiAdsManager: 'AI Reklam Yönetimi',
   aiAutoReply: 'AI Otomatik Yanıt',
   aiTranscript: 'Çağrı Transkripti',
   aiAnalysis: 'AI Konuşma Yorumlama',

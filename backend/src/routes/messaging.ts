@@ -23,12 +23,13 @@ import {
   getWaQrSessionStatus,
   startOrReconnectWaQrSession,
 } from '../services/whatsappQr';
-import { analyzeConversationWithAi, generateConversationAiReply } from '../services/aiAgent';
+import { analyzeConversationWithAi, cancelPendingAutoReply, generateConversationAiReply } from '../services/aiAgent';
+import { getAutomationSettings } from '../services/metaHubClient';
 
 const router = Router();
 
 const channelTypeEnum = z.enum(['WHATSAPP', 'MESSENGER', 'INSTAGRAM', 'SMS', 'EMAIL', 'WEBCHAT']);
-const providerEnum = z.enum(['META_CLOUD', 'WA_QR_BRIDGE', 'TWILIO_SMS', 'SMTP_EMAIL', 'CUSTOM_WEBHOOK']);
+const providerEnum = z.enum(['META_CLOUD', 'OKLIVA_META_HUB', 'WA_QR_BRIDGE', 'TWILIO_SMS', 'SMTP_EMAIL', 'CUSTOM_WEBHOOK']);
 const conversationStatusEnum = z.enum(['OPEN', 'PENDING', 'CLOSED']);
 const conversionTypeEnum = z.enum([
   'LEAD_CREATED',
@@ -354,6 +355,9 @@ router.get(
           lastMessagePreview: conversation.lastMessagePreview,
           externalThreadId: conversation.externalThreadId,
           aiAutoReply: conversation.aiAutoReply,
+          aiPausedUntil: conversation.aiPausedUntil,
+          needsHumanAttention: conversation.needsHumanAttention,
+          aiHandoffReason: conversation.aiHandoffReason,
           aiSummary: conversation.aiSummary,
           aiSentiment: conversation.aiSentiment,
           aiIntent: conversation.aiIntent,
@@ -389,6 +393,8 @@ router.patch(
         status: conversationStatusEnum.optional(),
         assignedToId: z.string().uuid().nullable().optional(),
         aiAutoReply: z.boolean().nullable().optional(),
+        needsHumanAttention: z.boolean().optional(),
+        resumeAi: z.boolean().optional(),
       })
       .parse(req.body);
 
@@ -403,6 +409,15 @@ router.patch(
         ...(data.status ? { status: data.status } : {}),
         ...(data.assignedToId !== undefined ? { assignedToId: data.assignedToId } : {}),
         ...(data.aiAutoReply !== undefined ? { aiAutoReply: data.aiAutoReply } : {}),
+        ...(data.needsHumanAttention !== undefined ? { needsHumanAttention: data.needsHumanAttention } : {}),
+        ...(data.resumeAi
+          ? {
+              aiPausedUntil: null,
+              needsHumanAttention: false,
+              aiHandoffReason: null,
+              aiAutoReply: true,
+            }
+          : {}),
       },
       include: conversationInclude,
     });
@@ -453,11 +468,20 @@ router.post(
           rawPayload: (sent.response as Prisma.InputJsonValue | undefined) ?? undefined,
         },
       });
+      cancelPendingAutoReply(conversation.id);
+      const autoSettings = await getAutomationSettings().catch(() => ({ aiTakeoverHours: 4 }));
+      const pauseUntil =
+        autoSettings.aiTakeoverHours > 0
+          ? new Date(Date.now() + autoSettings.aiTakeoverHours * 3600_000)
+          : null;
       await prisma.conversation.update({
         where: { id: conversation.id },
         data: {
           lastMessageAt: new Date(),
           lastMessagePreview: data.text.slice(0, 160),
+          needsHumanAttention: false,
+          aiHandoffReason: null,
+          ...(pauseUntil ? { aiPausedUntil: pauseUntil } : {}),
         },
       });
       return res.status(sent.status === 'QUEUED' ? 202 : 201).json({

@@ -27,6 +27,7 @@ import clinicalRoutes from './routes/clinical';
 import messagingRoutes from './routes/messaging';
 import licenseRoutes from './routes/license';
 import telephonyRoutes from './routes/telephony';
+import metaHubRoutes from './routes/metaHub';
 import { auditMiddleware } from './middleware/audit';
 import { startMetaLeadSyncJob } from './lib/metaSyncJob';
 import { startMessageOutboxWorker } from './services/channelProviders';
@@ -106,6 +107,7 @@ app.use('/api/clinical', clinicalRoutes);
 app.use('/api/messaging', messagingRoutes);
 app.use('/api/license', licenseRoutes);
 app.use('/api/telephony', telephonyRoutes);
+app.use('/api/meta-hub', metaHubRoutes);
 app.use('/api/public/forms', publicFormsRouter);
 
 app.use(errorHandler);

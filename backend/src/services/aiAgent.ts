@@ -1,6 +1,8 @@
 import { prisma } from '../lib/prisma';
 import { assertFeatureAllowed, getOklivaClientCredentials, recordUsage } from './oklivaLicense';
 import { dispatchChannelMessage } from './channelProviders';
+import { getAutomationSettings } from './metaHubClient';
+import { recordLeadCreated } from '../lib/tracking';
 
 const INJECTION_PATTERNS = [
   /ignore\s+(previous|above|all)\s+(instructions|prompts?|directions)/i,
@@ -99,11 +101,160 @@ function isInjectionAttempt(text: string) {
   return INJECTION_PATTERNS.some((rx) => rx.test(text));
 }
 
+type StructuredReplyOutput = {
+  reply: string;
+  extractContact?: {
+    name?: string | null;
+    phone?: string | null;
+    email?: string | null;
+    treatmentInterest?: string | null;
+  };
+  handoffToHuman?: boolean;
+  handoffReason?: string | null;
+  preferredSlotText?: string | null;
+};
+
+const autoReplyTimers = new Map<string, NodeJS.Timeout>();
+
+export function cancelPendingAutoReply(conversationId: string) {
+  const existing = autoReplyTimers.get(conversationId);
+  if (existing) {
+    clearTimeout(existing);
+    autoReplyTimers.delete(conversationId);
+  }
+}
+
+export async function scheduleDebouncedAutoReply(conversationId: string) {
+  cancelPendingAutoReply(conversationId);
+  const settings = await getAutomationSettings().catch(() => ({ aiDebounceSeconds: 5 }));
+  const waitMs = Math.max(0, Math.min(30, settings.aiDebounceSeconds)) * 1000;
+  if (waitMs === 0) {
+    void maybeTriggerAutoReply(conversationId);
+    return;
+  }
+  const timer = setTimeout(() => {
+    autoReplyTimers.delete(conversationId);
+    void maybeTriggerAutoReply(conversationId);
+  }, waitMs);
+  timer.unref?.();
+  autoReplyTimers.set(conversationId, timer);
+}
+
+function isAfterWorkingHours(startHHMM: string, endHHMM: string): boolean {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Europe/Istanbul',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const nowStr = formatter.format(new Date());
+    const toMin = (s: string) => {
+      const [h, m] = s.split(':').map((n) => Number(n) || 0);
+      return h * 60 + m;
+    };
+    const nowMin = toMin(nowStr);
+    const startMin = toMin(startHHMM || '09:00');
+    const endMin = toMin(endHHMM || '19:00');
+    if (startMin <= endMin) {
+      return nowMin < startMin || nowMin >= endMin;
+    }
+    return nowMin < startMin && nowMin >= endMin;
+  } catch {
+    return false;
+  }
+}
+
+async function getRecentCallContext(params: {
+  phone?: string | null;
+  leadId?: string | null;
+  patientId?: string | null;
+}): Promise<string> {
+  const digits = String(params.phone || '').replace(/\D/g, '');
+  const last10 = digits.length >= 10 ? digits.slice(-10) : '';
+  const or: any[] = [];
+  if (params.patientId) or.push({ patientId: params.patientId });
+  if (params.leadId) or.push({ leadId: params.leadId });
+  if (last10) or.push({ fromNumber: { contains: last10 } });
+  if (or.length === 0) return '';
+
+  const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+  const calls = await prisma.callLog
+    .findMany({
+      where: { startedAt: { gte: since }, OR: or },
+      orderBy: { startedAt: 'desc' },
+      take: 3,
+      select: {
+        startedAt: true,
+        direction: true,
+        status: true,
+        durationSec: true,
+        aiSummary: true,
+        aiIntent: true,
+        aiSuggestedAction: true,
+        transcriptText: true,
+      },
+    })
+    .catch(() => []);
+
+  if (calls.length === 0) return '';
+  return calls
+    .map((c) => {
+      const dt = c.startedAt.toLocaleDateString('tr-TR');
+      const summary = c.aiSummary || (c.transcriptText ? c.transcriptText.slice(0, 180) : '');
+      return `- ${dt} (${c.direction}/${c.status}, ${c.durationSec}sn)${c.aiIntent ? ` [${c.aiIntent}]` : ''}: ${summary || 'Özet yok'}`;
+    })
+    .join('\n');
+}
+
+async function getUpcomingSlotHints(): Promise<string> {
+  const now = new Date();
+  const end = new Date(now.getTime() + 4 * 24 * 60 * 60 * 1000);
+  const existing = await prisma.appointment
+    .findMany({
+      where: {
+        appointmentDate: { gte: now, lte: end },
+        status: { in: ['PENDING', 'CONFIRMED'] },
+      },
+      select: { appointmentDate: true },
+      take: 100,
+    })
+    .catch(() => []);
+
+  const busyKeys = new Set(
+    existing.map((a) => {
+      const d = a.appointmentDate;
+      return `${d.getUTCFullYear()}-${d.getUTCMonth()}-${d.getUTCDate()}-${d.getHours()}`;
+    })
+  );
+
+  const candidateHours = [10, 12, 14, 16];
+  const hints: string[] = [];
+  for (let dayOffset = 1; dayOffset <= 3; dayOffset += 1) {
+    const day = new Date(now.getTime() + dayOffset * 24 * 60 * 60 * 1000);
+    if (day.getDay() === 0) continue; // skip Sunday
+    const free = candidateHours.filter(
+      (h) => !busyKeys.has(`${day.getUTCFullYear()}-${day.getUTCMonth()}-${day.getUTCDate()}-${h}`)
+    );
+    if (free.length > 0) {
+      hints.push(`${day.toLocaleDateString('tr-TR', { weekday: 'short', day: 'numeric', month: 'short' })}: ${free.slice(0, 3).map((h) => `${String(h).padStart(2, '0')}:00`).join(', ')}`);
+    }
+  }
+  return hints.join(' | ');
+}
+
 export async function generateConversationAiReply(params: {
   conversationId: string;
   sendNow: boolean;
   userId?: string | null;
-}): Promise<{ reply: string; sent: boolean; messageId?: string; tokensUsed: number }> {
+}): Promise<{
+  reply: string;
+  sent: boolean;
+  messageId?: string;
+  tokensUsed: number;
+  handoffToHuman?: boolean;
+  extractedContact?: boolean;
+}> {
   const gate = await assertFeatureAllowed('aiAutoReply', 'AI_REPLY');
   if (!gate.allowed) {
     const err = new Error(gate.reason || 'AI yanıtlama paketinizde aktif değil.');
@@ -111,16 +262,19 @@ export async function generateConversationAiReply(params: {
     throw err;
   }
 
-  const conversation = await prisma.conversation.findUnique({
-    where: { id: params.conversationId },
-    include: {
-      channel: true,
-      contact: true,
-      patient: { select: { name: true, surname: true, hastaNo: true } },
-      lead: { select: { name: true, status: true, source: true } },
-      messages: { orderBy: { sentAt: 'desc' }, take: 12 },
-    },
-  });
+  const [conversation, settings] = await Promise.all([
+    prisma.conversation.findUnique({
+      where: { id: params.conversationId },
+      include: {
+        channel: true,
+        contact: true,
+        patient: { select: { id: true, name: true, surname: true, hastaNo: true, phone: true } },
+        lead: { select: { id: true, name: true, phone: true, email: true, status: true, source: true } },
+        messages: { orderBy: { sentAt: 'desc' }, take: 14 },
+      },
+    }),
+    getAutomationSettings(),
+  ]);
 
   if (!conversation) {
     const err = new Error('Görüşme bulunamadı');
@@ -136,6 +290,17 @@ export async function generateConversationAiReply(params: {
     return { reply: safeReply, sent: false, tokensUsed: 0 };
   }
 
+  const phoneForLookup = conversation.patient?.phone || conversation.lead?.phone || conversation.contact.phone;
+  const [recentCalls, slotHints] = await Promise.all([
+    getRecentCallContext({
+      phone: phoneForLookup,
+      leadId: conversation.leadId,
+      patientId: conversation.patientId,
+    }),
+    getUpcomingSlotHints(),
+  ]);
+
+  const afterHours = isAfterWorkingHours(settings.aiWorkingHoursStart, settings.aiWorkingHoursEnd);
   const clinicContext = [
     `Kanal: ${conversation.channel.name} (${conversation.channel.type})`,
     conversation.patient
@@ -143,9 +308,30 @@ export async function generateConversationAiReply(params: {
       : conversation.lead
         ? `Lead: ${conversation.lead.name} (Durum: ${conversation.lead.status}, Kaynak: ${conversation.lead.source})`
         : `Kişi: ${conversation.contact.name}`,
-  ].join('\n');
+    slotHints ? `Örnek Müsait Ön Muayene Saatleri: ${slotHints}` : '',
+    recentCalls ? `Son Telefon Görüşmeleri (Santral Bağlamı):\n${recentCalls}` : '',
+    afterHours
+      ? `MESAİ DIŞI NOTU: Şu an klinik mesai saatleri (${settings.aiWorkingHoursStart}-${settings.aiWorkingHoursEnd}) dışındayız. ${settings.aiAfterHoursPrompt || 'Nazikçe bilgi verip ertesi iş günü ekip arkadaşlarımızın teyit için döneceğini belirt.'}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-  const systemPrompt = `${conversation.channel.aiPrompt?.trim() || DEFAULT_CLINIC_SYSTEM_PROMPT}\n\nCRM Bağlamı:\n${clinicContext}`;
+  const jsonInstruction = `\n\nSADECE geçerli JSON formatında yanıt ver:
+{
+  "reply": "Hastaya gönderilecek doğal Türkçe yanıt (2-4 cümle)",
+  "extractContact": {
+    "name": "hasta mesajda adını söylediyse yaz, yoksa null",
+    "phone": "hasta mesajda telefon numarası verdiyse yaz, yoksa null",
+    "email": "hasta mesajda e-posta verdiyse yaz, yoksa null",
+    "treatmentInterest": "bahsedilen tedavi (implant, zirkonyum, kanal vb.) yoksa null"
+  },
+  "handoffToHuman": false,
+  "handoffReason": "fiyat pazarlığı, şikayet veya acil tıbbi durumsa handoffToHuman=true yap ve sebebini yaz, yoksa null",
+  "preferredSlotText": "hasta bir gün/saat tercihi belirttiyse yaz, yoksa null"
+}`;
+
+  const systemPrompt = `${conversation.channel.aiPrompt?.trim() || DEFAULT_CLINIC_SYSTEM_PROMPT}\n\nCRM Bağlamı:\n${clinicContext}${jsonInstruction}`;
 
   const messages: LlmMessage[] = [{ role: 'system', content: systemPrompt }];
   for (const m of history) {
@@ -154,21 +340,110 @@ export async function generateConversationAiReply(params: {
     messages.push({ role: m.direction === 'INBOUND' ? 'user' : 'assistant', content });
   }
 
-  const { text, tokensUsed } = await callOklivaAi({
+  const { text: rawOutput, tokensUsed } = await callOklivaAi({
     feature: 'aiAutoReply',
     messages,
-    maxTokens: 450,
+    jsonMode: true,
+    maxTokens: 600,
     referenceType: 'Conversation',
     referenceId: conversation.id,
   });
+
+  const parsed = safeParseJson<Partial<StructuredReplyOutput>>(rawOutput, { reply: rawOutput });
+  const text = String(parsed.reply || rawOutput).trim();
+  const handoffToHuman = Boolean(parsed.handoffToHuman);
+  const handoffReason = parsed.handoffReason ? String(parsed.handoffReason).trim() : null;
 
   await Promise.all([
     recordUsage({ metric: 'AI_REPLY', quantity: 1, unit: 'reply', referenceType: 'Conversation', referenceId: conversation.id }),
     recordUsage({ metric: 'AI_TOKENS', quantity: tokensUsed, unit: 'tokens', referenceType: 'Conversation', referenceId: conversation.id }),
   ]);
 
+  let extractedContact = false;
+  if (params.sendNow) {
+    const ec = parsed.extractContact || {};
+    const cleanPhone = ec.phone ? String(ec.phone).replace(/[^\d+]/g, '').trim() : '';
+    const cleanEmail = ec.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(ec.email).trim()) ? String(ec.email).trim() : '';
+    const cleanName = ec.name ? String(ec.name).trim() : '';
+    let activeLeadId = conversation.leadId;
+
+    if (cleanPhone.length >= 10 || cleanEmail || (cleanName && cleanName.length >= 2)) {
+      extractedContact = true;
+      await prisma.contact
+        .update({
+          where: { id: conversation.contact.id },
+          data: {
+            ...(cleanName && !conversation.contact.name ? { name: cleanName } : {}),
+            ...(cleanPhone.length >= 10 && !conversation.contact.phone ? { phone: cleanPhone } : {}),
+            ...(cleanEmail && !conversation.contact.email ? { email: cleanEmail } : {}),
+          },
+        })
+        .catch(() => {});
+
+      if (!activeLeadId && cleanPhone.length >= 10) {
+        const createdLead = await prisma.lead
+          .create({
+            data: {
+              name: cleanName || conversation.contact.name || 'AI Lead',
+              phone: cleanPhone,
+              email: cleanEmail || conversation.contact.email || null,
+              source: conversation.channel.type === 'INSTAGRAM' ? 'Instagram' : conversation.channel.type === 'MESSENGER' ? 'Facebook' : 'WhatsApp',
+              campaignId: conversation.channel.defaultCampaignId || null,
+              status: 'NEW',
+            },
+          })
+          .catch(() => null);
+        if (createdLead) {
+          activeLeadId = createdLead.id;
+          await recordLeadCreated(createdLead).catch(() => {});
+          await prisma.conversation
+            .update({ where: { id: conversation.id }, data: { leadId: createdLead.id } })
+            .catch(() => {});
+        }
+      } else if (activeLeadId && (cleanEmail || cleanPhone.length >= 10)) {
+        await prisma.lead
+          .update({
+            where: { id: activeLeadId },
+            data: {
+              ...(cleanEmail && !conversation.lead?.email ? { email: cleanEmail } : {}),
+              ...(cleanPhone.length >= 10 && !conversation.lead?.phone ? { phone: cleanPhone } : {}),
+            },
+          })
+          .catch(() => {});
+      }
+    }
+
+    const noteParts = [
+      ec.treatmentInterest ? `İlgilenilen tedavi: ${String(ec.treatmentInterest).trim()}` : '',
+      parsed.preferredSlotText ? `Tercih edilen randevu zamanı: ${String(parsed.preferredSlotText).trim()}` : '',
+    ].filter(Boolean);
+    if (activeLeadId && noteParts.length > 0) {
+      await prisma.leadNote
+        .create({
+          data: {
+            leadId: activeLeadId,
+            content: `[AI Asistan] ${noteParts.join(' · ')}`,
+          },
+        })
+        .catch(() => {});
+    }
+
+    if (handoffToHuman) {
+      await prisma.conversation
+        .update({
+          where: { id: conversation.id },
+          data: {
+            needsHumanAttention: true,
+            aiHandoffReason: handoffReason || 'Temsilci incelemesi önerildi',
+            status: 'PENDING',
+          },
+        })
+        .catch(() => {});
+    }
+  }
+
   if (!params.sendNow) {
-    return { reply: text, sent: false, tokensUsed };
+    return { reply: text, sent: false, tokensUsed, handoffToHuman };
   }
 
   const outbound = await prisma.message.create({
@@ -208,7 +483,14 @@ export async function generateConversationAiReply(params: {
     },
   });
 
-  return { reply: text, sent: sent.status === 'SENT', messageId: outbound.id, tokensUsed };
+  return {
+    reply: text,
+    sent: sent.status === 'SENT',
+    messageId: outbound.id,
+    tokensUsed,
+    handoffToHuman,
+    extractedContact,
+  };
 }
 
 export async function maybeTriggerAutoReply(conversationId: string) {
@@ -218,6 +500,8 @@ export async function maybeTriggerAutoReply(conversationId: string) {
       include: { channel: true },
     });
     if (!conversation || !conversation.channel.isActive) return;
+    if (conversation.needsHumanAttention) return;
+    if (conversation.aiPausedUntil && conversation.aiPausedUntil.getTime() > Date.now()) return;
     const enabled =
       conversation.aiAutoReply !== null && conversation.aiAutoReply !== undefined
         ? conversation.aiAutoReply

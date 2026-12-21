@@ -579,6 +579,13 @@ const MessagingInbox: React.FC = () => {
     onError: (error) => alert(apiError(error)),
   });
 
+  const resumeAiMutation = useMutation({
+    mutationFn: async () =>
+      api.patch(`/messaging/conversations/${selectedId}`, { resumeAi: true }),
+    onSuccess: () => invalidateConversation(),
+    onError: (error) => alert(apiError(error)),
+  });
+
   const qrConnectMutation = useMutation({
     mutationFn: async (forceReset?: boolean) =>
       (await api.post('/messaging/whatsapp-qr/quick-connect', { forceReset: Boolean(forceReset) })).data.data,
@@ -1139,6 +1146,37 @@ const MessagingInbox: React.FC = () => {
                       </>
                     )}
                   </div>
+                  {(selectedConversation.needsHumanAttention ||
+                    (selectedConversation.aiPausedUntil &&
+                      new Date(selectedConversation.aiPausedUntil).getTime() > Date.now())) && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      <div>
+                        {selectedConversation.needsHumanAttention ? (
+                          <span>
+                            <strong>İnsan İlgisi Bekleniyor:</strong>{' '}
+                            {selectedConversation.aiHandoffReason || 'AI asistan bu görüşmeyi ekibe devretti.'}
+                          </span>
+                        ) : (
+                          <span>
+                            <strong>AI Geçici Olarak Duraklatıldı</strong> (personel devraldı —{' '}
+                            {new Date(selectedConversation.aiPausedUntil!).toLocaleTimeString('tr-TR', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}{' '}
+                            itibarıyla devam edecek)
+                          </span>
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => resumeAiMutation.mutate()}
+                        disabled={resumeAiMutation.isPending}
+                      >
+                        {resumeAiMutation.isPending ? 'Açılıyor...' : "AI'ı Tekrar Aç"}
+                      </Button>
+                    </div>
+                  )}
                   {(selectedConversation.aiSummary || aiAnalysisResult?.summary) && (
                     <div className="mt-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-slate-700">
                       <div className="flex flex-wrap items-center gap-1.5 font-semibold text-blue-800">

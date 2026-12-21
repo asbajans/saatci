@@ -144,6 +144,7 @@ enum MessagingChannelType {
 
 enum MessagingProvider {
   META_CLOUD
+  OKLIVA_META_HUB
   WA_QR_BRIDGE
   TWILIO_SMS
   SMTP_EMAIL
@@ -1242,8 +1243,11 @@ model Conversation {
   lastMessageAt      DateTime?
   lastMessagePreview String?
   unreadCount        Int                @default(0)
-  aiAutoReply        Boolean?
-  aiSummary          String?
+  aiAutoReply         Boolean?
+  aiPausedUntil       DateTime?
+  needsHumanAttention Boolean            @default(false)
+  aiHandoffReason     String?
+  aiSummary           String?
   aiSentiment        String?
   aiIntent           String?
   aiScore            Int?
@@ -1369,4 +1373,43 @@ model UsageMeterEvent {
 
   @@index([metric, createdAt])
   @@index([syncedToOkliva, createdAt])
+}
+
+model ClinicAutomationSettings {
+  id                    String   @id @default(uuid()) @db.Uuid
+  key                   String   @unique @default("default")
+  metaHubMode           String   @default("LOCAL") // LOCAL | DUAL | HUB
+  metaHubTestEventCode  String?
+  aiDebounceSeconds     Int      @default(5)
+  aiTakeoverHours       Int      @default(4)
+  aiWorkingHoursStart   String   @default("09:00")
+  aiWorkingHoursEnd     String   @default("19:00")
+  aiAfterHoursPrompt    String?
+  aiAdsMaxDailyBudget   Decimal? @default(5000)
+  aiAdsMaxBudgetStepPct Int      @default(30)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model AdRecommendation {
+  id                 String    @id @default(uuid()) @db.Uuid
+  campaignExternalId String?
+  adsetExternalId    String?
+  adExternalId       String?
+  entityType         String    @default("campaign") // campaign | adset | ad
+  entityName         String
+  actionType         String    // PAUSE_ENTITY | ENABLE_ENTITY | INCREASE_BUDGET | DECREASE_BUDGET | NEW_CREATIVE | AUDIENCE_NOTE
+  title              String
+  rationale          String
+  suggestedChanges   Json?
+  currentMetrics     Json?
+  status             String    @default("PENDING") // PENDING | APPLIED | DISMISSED | FAILED
+  appliedById        String?   @db.Uuid
+  appliedAt          DateTime?
+  applyError         String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([status, createdAt])
+  @@index([campaignExternalId])
 }

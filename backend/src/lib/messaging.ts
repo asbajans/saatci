@@ -12,7 +12,7 @@ import { prisma } from './prisma';
 import { decryptConfig } from './secrets';
 import { GraphApiError, graphRequest } from './graph';
 import { recordLeadCreated } from './tracking';
-import { maybeTriggerAutoReply } from '../services/aiAgent';
+import { scheduleDebouncedAutoReply } from '../services/aiAgent';
 
 export const MESSAGING_CHANNEL_LABELS: Record<MessagingChannelType, string> = {
   WHATSAPP: 'WhatsApp',
@@ -583,7 +583,7 @@ export async function ingestMessage(input: IngestMessageInput): Promise<IngestRe
   });
 
   if (direction === 'INBOUND') {
-    void maybeTriggerAutoReply(conversation.id);
+    void scheduleDebouncedAutoReply(conversation.id);
   }
 
   return {

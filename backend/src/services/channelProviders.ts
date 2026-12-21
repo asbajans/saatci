@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma';
 import { decryptConfig } from '../lib/secrets';
 import { phoneDigits, sendGraphMessage } from '../lib/messaging';
 import { sendWaQrText } from './whatsappQr';
+import { metaHubSendMessage } from './metaHubClient';
 
 export type ProviderSendResult = {
   externalId: string | null;
@@ -145,6 +146,25 @@ export async function dispatchChannelMessage(params: {
 
   if (channel.provider === 'CUSTOM_WEBHOOK') {
     return sendCustomWebhookMessage(channel, recipientId, text);
+  }
+
+  if (channel.provider === 'OKLIVA_META_HUB') {
+    const hubChannel =
+      channel.type === 'WHATSAPP'
+        ? 'WHATSAPP'
+        : channel.type === 'INSTAGRAM'
+          ? 'INSTAGRAM_DM'
+          : 'MESSENGER';
+    const sent = await metaHubSendMessage({
+      channel: hubChannel,
+      to: recipientId,
+      text,
+    });
+    return {
+      externalId: sent?.externalId || null,
+      status: 'SENT',
+      response: sent?.raw,
+    };
   }
 
   // Default: Meta Cloud API (WhatsApp Cloud, Messenger, Instagram DM)

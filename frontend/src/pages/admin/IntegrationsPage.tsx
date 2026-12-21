@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { Badge, Button, Card, Empty, Field, Input, LoadingText, Modal, PageHeader, Select, Table } from '../../components/ui';
 import { LEAD_STATUS_LABEL, apiError, dateTime, money } from '../../lib/format';
+import { MetaHubPanel } from '../../components/admin/MetaHubPanel';
+import { AiAdsManagerPanel } from '../../components/admin/AiAdsManagerPanel';
 
 type Tab =
   | 'overview'
@@ -10,7 +12,9 @@ type Tab =
   | 'forms'
   | 'campaigns'
   | 'events'
-  | 'meta';
+  | 'meta'
+  | 'metaHub'
+  | 'aiAds';
 
 type ConfigField = {
   key: string;
@@ -235,6 +239,27 @@ export const IntegrationsPage: React.FC = () => {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const metaHub = params.get('metaHub');
+    if (metaHub) {
+      const message = params.get('message') || '';
+      setMetaNotice({
+        tone: metaHub === 'error' ? 'red' : 'green',
+        text:
+          message ||
+          (metaHub === 'select_assets'
+            ? 'Meta hesabı bağlandı. Lütfen kullanacağınız sayfa/reklam hesabını seçin.'
+            : metaHub === 'connected'
+              ? 'Okliva Meta Hub bağlantısı başarıyla tamamlandı.'
+              : 'Okliva Meta Hub bağlantısı kurulamadı.'),
+      });
+      setActiveTab('metaHub');
+      params.delete('metaHub');
+      params.delete('message');
+      const nextUrl = `${window.location.pathname}${params.size ? `?${params.toString()}` : ''}`;
+      window.history.replaceState({}, '', nextUrl);
+      queryClient.invalidateQueries();
+      return;
+    }
     const meta = params.get('meta');
     if (!meta) return;
     const message = params.get('message') || '';
@@ -256,11 +281,13 @@ export const IntegrationsPage: React.FC = () => {
 
   const tabs: { key: Tab; label: string }[] = [
     { key: 'overview', label: 'Özet' },
+    { key: 'metaHub', label: 'Okliva Meta Hub' },
+    { key: 'aiAds', label: 'AI Reklam Yöneticisi' },
     { key: 'integrations', label: 'Entegrasyonlar' },
     { key: 'forms', label: 'Site Formları' },
     { key: 'campaigns', label: 'Kampanyalar' },
     { key: 'events', label: 'Olaylar' },
-    { key: 'meta', label: 'Meta Reklamlar' },
+    { key: 'meta', label: 'Meta Reklamlar (Yerel)' },
   ];
 
   const openIntegration = (item?: any) => {
@@ -1064,6 +1091,10 @@ export const IntegrationsPage: React.FC = () => {
           </Card>
         </div>
       )}
+
+      {activeTab === 'metaHub' && <MetaHubPanel />}
+
+      {activeTab === 'aiAds' && <AiAdsManagerPanel />}
 
       <Modal
         open={integrationModal.open}

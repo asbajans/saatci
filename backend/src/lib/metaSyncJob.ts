@@ -2,6 +2,7 @@ import { IntegrationType } from '@prisma/client';
 import { prisma } from './prisma';
 import { decryptConfig } from './secrets';
 import { syncMetaLeads } from './meta';
+import { getAutomationSettings, metaHubSyncLeadsToLocal } from '../services/metaHubClient';
 
 let timer: NodeJS.Timeout | null = null;
 let running = false;
@@ -44,6 +45,20 @@ export async function runMetaLeadSync() {
   if (running) return;
   running = true;
   try {
+    const auto = await getAutomationSettings();
+
+    if (auto.metaHubMode === 'HUB' || auto.metaHubMode === 'DUAL') {
+      try {
+        const hubRes = await metaHubSyncLeadsToLocal({ limit: 50 });
+        if (hubRes.created > 0) {
+          console.log(`[meta-sync-hub] ${hubRes.created} yeni lead (${hubRes.formsChecked} form, ${hubRes.fetched} toplam)`);
+        }
+      } catch (error) {
+        console.warn('[meta-sync-hub] Hub senkronizasyonu başarısız:', error instanceof Error ? error.message : String(error));
+      }
+      if (auto.metaHubMode === 'HUB') return;
+    }
+
     const integrations = await prisma.integration.findMany({
       where: { type: IntegrationType.META_LEAD_ADS, isActive: true },
     });

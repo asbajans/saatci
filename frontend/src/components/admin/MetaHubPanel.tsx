@@ -1,0 +1,506 @@
+import React, { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../../lib/api';
+import { Badge, Button, Card, Empty, Field, Input, LoadingText, Select, Table, Textarea } from '../ui';
+import { apiError, dateTime } from '../../lib/format';
+
+export const MetaHubPanel: React.FC = () => {
+  const queryClient = useQueryClient();
+  const [notice, setNotice] = useState<{ tone: 'green' | 'red' | 'amber'; text: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [waForm, setWaForm] = useState({ wabaId: '', phoneNumberId: '', displayPhoneNumber: '', code: '' });
+  const [assetForm, setAssetForm] = useState({ pageId: '', adAccountId: '', pixelId: '' });
+  const [settingsForm, setSettingsForm] = useState({
+    metaHubMode: 'LOCAL',
+    metaHubTestEventCode: '',
+    aiDebounceSeconds: 5,
+    aiTakeoverHours: 4,
+    aiWorkingHoursStart: '09:00',
+    aiWorkingHoursEnd: '19:00',
+    aiAfterHoursPrompt: '',
+    aiAdsMaxDailyBudget: 5000,
+    aiAdsMaxBudgetStepPct: 30,
+  });
+
+  const statusQuery = useQuery({
+    queryKey: ['meta-hub-status'],
+    queryFn: async () => (await api.get('/meta-hub/status')).data.data as any,
+  });
+
+  const deliveriesQuery = useQuery({
+    queryKey: ['meta-hub-deliveries'],
+    queryFn: async () => (await api.get('/meta-hub/deliveries?limit=20')).data.data as any[],
+    enabled: Boolean(statusQuery.data?.hub?.hubConfigured),
+  });
+
+  const data = statusQuery.data;
+  const hub = data?.hub;
+  const conn = hub?.connection;
+  const settings = data?.settings;
+  const assets = conn?.availableAssets || { pages: [], adAccounts: [], pixels: [] };
+
+  useEffect(() => {
+    if (settings) {
+      setSettingsForm({
+        metaHubMode: settings.metaHubMode || 'LOCAL',
+        metaHubTestEventCode: settings.metaHubTestEventCode || '',
+        aiDebounceSeconds: settings.aiDebounceSeconds ?? 5,
+        aiTakeoverHours: settings.aiTakeoverHours ?? 4,
+        aiWorkingHoursStart: settings.aiWorkingHoursStart || '09:00',
+        aiWorkingHoursEnd: settings.aiWorkingHoursEnd || '19:00',
+        aiAfterHoursPrompt: settings.aiAfterHoursPrompt || '',
+        aiAdsMaxDailyBudget: settings.aiAdsMaxDailyBudget ?? 5000,
+        aiAdsMaxBudgetStepPct: settings.aiAdsMaxBudgetStepPct ?? 30,
+      });
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    if (conn) {
+      setAssetForm({
+        pageId: conn.pageId || '',
+        adAccountId: conn.adAccountId || '',
+        pixelId: conn.pixelId || '',
+      });
+    }
+  }, [conn?.pageId, conn?.adAccountId, conn?.pixelId]);
+
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['meta-hub-status'] });
+    queryClient.invalidateQueries({ queryKey: ['meta-hub-deliveries'] });
+    queryClient.invalidateQueries({ queryKey: ['meta-leads'] });
+  };
+
+  const startOAuth = async (includeAdsManagement = false) => {
+    setBusy('oauth');
+    setNotice(null);
+    try {
+      const returnUrl = `${window.location.origin}/integrations`;
+      const res = await api.post('/meta-hub/oauth/start', { returnUrl, includeAdsManagement });
+      const oauthUrl = res.data?.data?.oauthUrl;
+      if (oauthUrl) {
+        window.location.href = oauthUrl;
+      } else {
+        setNotice({ tone: 'red', text: 'OAuth URL üretilemedi.' });
+      }
+    } catch (err) {
+      setNotice({ tone: 'red', text: apiError(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveAssets = async () => {
+    setBusy('assets');
+    setNotice(null);
+    try {
+      await api.post('/meta-hub/oauth/select-assets', {
+        pageId: assetForm.pageId || undefined,
+        adAccountId: assetForm.adAccountId || null,
+        pixelId: assetForm.pixelId || null,
+      });
+      setNotice({ tone: 'green', text: 'Seçili Meta varlıkları kaydedildi ve webhook abonelikleri kuruldu.' });
+      refresh();
+    } catch (err) {
+      setNotice({ tone: 'red', text: apiError(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const connectWhatsApp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy('wa');
+    setNotice(null);
+    try {
+      await api.post('/meta-hub/whatsapp/embedded-signup', {
+        wabaId: waForm.wabaId.trim(),
+        phoneNumberId: waForm.phoneNumberId.trim(),
+        displayPhoneNumber: waForm.displayPhoneNumber.trim() || undefined,
+        code: waForm.code.trim() || undefined,
+      });
+      setWaForm({ wabaId: '', phoneNumberId: '', displayPhoneNumber: '', code: '' });
+      setNotice({ tone: 'green', text: 'WhatsApp Cloud API numarası Okliva Meta Hub üzerinden bağlandı.' });
+      refresh();
+    } catch (err) {
+      setNotice({ tone: 'red', text: apiError(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const syncLeads = async () => {
+    setBusy('leads');
+    setNotice(null);
+    try {
+      const res = await api.post('/meta-hub/leads/sync', { limit: 50 });
+      const d = res.data?.data;
+      setNotice({
+        tone: 'green',
+        text: `Hub lead senkronizasyonu tamamlandı: ${d?.created || 0} yeni lead (${d?.fetched || 0} kontrol edildi, ${d?.skipped || 0} mükerrer atlandı).`,
+      });
+      refresh();
+    } catch (err) {
+      setNotice({ tone: 'red', text: apiError(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const disconnect = async (scope: 'all' | 'whatsapp' | 'page' | 'ads') => {
+    if (!confirm('Bu Meta Hub bağlantısını kesmek istediğinizden emin misiniz?')) return;
+    setBusy('disconnect');
+    try {
+      await api.post('/meta-hub/disconnect', { scope });
+      setNotice({ tone: 'amber', text: 'Bağlantı kesildi.' });
+      refresh();
+    } catch (err) {
+      setNotice({ tone: 'red', text: apiError(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy('settings');
+    setNotice(null);
+    try {
+      await api.put('/meta-hub/settings', {
+        metaHubMode: settingsForm.metaHubMode,
+        metaHubTestEventCode: settingsForm.metaHubTestEventCode.trim() || null,
+        aiDebounceSeconds: Number(settingsForm.aiDebounceSeconds),
+        aiTakeoverHours: Number(settingsForm.aiTakeoverHours),
+        aiWorkingHoursStart: settingsForm.aiWorkingHoursStart,
+        aiWorkingHoursEnd: settingsForm.aiWorkingHoursEnd,
+        aiAfterHoursPrompt: settingsForm.aiAfterHoursPrompt.trim() || null,
+        aiAdsMaxDailyBudget: Number(settingsForm.aiAdsMaxDailyBudget),
+        aiAdsMaxBudgetStepPct: Number(settingsForm.aiAdsMaxBudgetStepPct),
+      });
+      setNotice({ tone: 'green', text: 'İkili mod ve AI otomasyon ayarları kaydedildi.' });
+      refresh();
+    } catch (err) {
+      setNotice({ tone: 'red', text: apiError(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (statusQuery.isLoading) return <LoadingText text="Okliva Meta Hub durumu yükleniyor..." />;
+
+  return (
+    <div className="space-y-6">
+      {notice && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-sm ${
+            notice.tone === 'green'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : notice.tone === 'amber'
+                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                : 'border-red-200 bg-red-50 text-red-800'
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {data?.hubError && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          Okliva Hub erişim uyarısı: {data.hubError}
+        </div>
+      )}
+
+      <Card className="p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h3 className="text-lg font-semibold text-slate-900">Tek Tıkla Okliva Meta Hub Bağlantısı</h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Kendi sunucunuzda Meta App veya token tutmadan <strong>okliva.com.tr</strong> üzerinden WhatsApp Cloud API,
+              Instagram DM, Facebook Messenger, Lead Ads, CAPI (CRM) ve Reklam hesabınızı tek tıkla bağlayın.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => startOAuth(false)} disabled={busy !== null}>
+              {busy === 'oauth' ? 'Yönlendiriliyor...' : 'Meta ile Bağlan (Dalga 1)'}
+            </Button>
+            <Button variant="secondary" onClick={() => startOAuth(true)} disabled={busy !== null}>
+              + Reklam Yönetimi İzni (Dalga 2)
+            </Button>
+            <Button variant="secondary" onClick={syncLeads} disabled={busy !== null || !conn?.pageId}>
+              {busy === 'leads' ? 'Çekiliyor...' : 'Hub Lead Çek'}
+            </Button>
+            {conn?.status && conn.status !== 'DISCONNECTED' && (
+              <Button variant="secondary" onClick={() => disconnect('all')} disabled={busy !== null}>
+                Bağlantıyı Kes
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="rounded-xl border border-slate-200 p-3 text-xs">
+            <div className="text-slate-500">WhatsApp Cloud</div>
+            <div className="mt-1 font-semibold">
+              {conn?.phoneNumberId ? (
+                <Badge tone="green">{conn.displayPhoneNumber || 'Bağlı'}</Badge>
+              ) : (
+                <Badge tone="slate">Bağlı Değil</Badge>
+              )}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200 p-3 text-xs">
+            <div className="text-slate-500">Facebook Messenger / Lead Ads</div>
+            <div className="mt-1 font-semibold">
+              {conn?.pageId ? <Badge tone="green">{conn.pageName || conn.pageId}</Badge> : <Badge tone="slate">Bağlı Değil</Badge>}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200 p-3 text-xs">
+            <div className="text-slate-500">Instagram DM</div>
+            <div className="mt-1 font-semibold">
+              {conn?.igAccountId ? (
+                <Badge tone="green">{conn.igUsername ? `@${conn.igUsername}` : conn.igAccountId}</Badge>
+              ) : (
+                <Badge tone="slate">Bağlı Değil</Badge>
+              )}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200 p-3 text-xs">
+            <div className="text-slate-500">CAPI Pixel (CRM)</div>
+            <div className="mt-1 font-semibold">
+              {conn?.pixelId ? <Badge tone="green">{conn.pixelName || conn.pixelId}</Badge> : <Badge tone="slate">Bağlı Değil</Badge>}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200 p-3 text-xs">
+            <div className="text-slate-500">Reklam Hesabı</div>
+            <div className="mt-1 font-semibold">
+              {conn?.adAccountId ? (
+                <Badge tone="green">
+                  {conn.adAccountName || conn.adAccountId} {conn.hasAdsManagement ? '(Yönetim)' : '(Okuma)'}
+                </Badge>
+              ) : (
+                <Badge tone="slate">Bağlı Değil</Badge>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {(assets.pages.length > 0 || assets.adAccounts.length > 0 || assets.pixels.length > 0) && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-semibold text-slate-900">Aktif Varlık Seçimi</h4>
+                <p className="text-xs text-slate-600">
+                  Birden fazla sayfa, reklam hesabı veya pixel varsa bu klinik için kullanılacak olanları seçin.
+                </p>
+              </div>
+              <Button size="sm" onClick={saveAssets} disabled={busy !== null}>
+                Seçimi Kaydet & Abone Ol
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <Field label="Facebook Sayfası (IG dahil)">
+                <Select value={assetForm.pageId} onChange={(e) => setAssetForm({ ...assetForm, pageId: e.target.value })}>
+                  <option value="">Seçiniz...</option>
+                  {assets.pages.map((p: any) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} {p.igUsername ? `(@${p.igUsername})` : ''}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Meta Reklam Hesabı">
+                <Select
+                  value={assetForm.adAccountId}
+                  onChange={(e) => setAssetForm({ ...assetForm, adAccountId: e.target.value })}
+                >
+                  <option value="">Seçiniz...</option>
+                  {assets.adAccounts.map((a: any) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.currency || 'TRY'})
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Meta Pixel / Dataset (CAPI CRM)">
+                <Select value={assetForm.pixelId} onChange={(e) => setAssetForm({ ...assetForm, pixelId: e.target.value })}>
+                  <option value="">Seçiniz...</option>
+                  {assets.pixels.map((px: any) => (
+                    <option key={px.id} value={px.id}>
+                      {px.name} ({px.id})
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={connectWhatsApp} className="rounded-xl border border-slate-200 p-4 space-y-3">
+          <div>
+            <h4 className="text-sm font-semibold text-slate-900">WhatsApp Cloud API (Embedded Signup Bağlantısı)</h4>
+            <p className="text-xs text-slate-500">
+              Meta Embedded Signup tamamlandığında dönen WABA ID, Phone Number ID ve (varsa) tek kullanımlık kodu girerek
+              numarayı Hub'a bağlayın.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <Field label="WABA ID *">
+              <Input
+                required
+                value={waForm.wabaId}
+                onChange={(e) => setWaForm({ ...waForm, wabaId: e.target.value })}
+                placeholder="1234567890"
+              />
+            </Field>
+            <Field label="Phone Number ID *">
+              <Input
+                required
+                value={waForm.phoneNumberId}
+                onChange={(e) => setWaForm({ ...waForm, phoneNumberId: e.target.value })}
+                placeholder="1098765432"
+              />
+            </Field>
+            <Field label="Görünen Numara">
+              <Input
+                value={waForm.displayPhoneNumber}
+                onChange={(e) => setWaForm({ ...waForm, displayPhoneNumber: e.target.value })}
+                placeholder="+90 532 ..."
+              />
+            </Field>
+            <Field label="OAuth Code (opsiyonel)">
+              <Input
+                value={waForm.code}
+                onChange={(e) => setWaForm({ ...waForm, code: e.target.value })}
+                placeholder="Embedded Signup code"
+              />
+            </Field>
+          </div>
+          <div className="flex justify-end">
+            <Button type="submit" size="sm" disabled={busy !== null}>
+              {busy === 'wa' ? 'Bağlanıyor...' : 'WhatsApp Cloud Bağla'}
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      <Card className="p-6">
+        <form onSubmit={saveSettings} className="space-y-4">
+          <div>
+            <h3 className="text-lg font-semibold text-slate-900">Sıfır Kesintili Geçiş Modu & AI Otomasyon Ayarları</h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Aktif reklamlarınız varsa önce <strong>İkili Geçiş (DUAL)</strong> modunda doğrulama yapıp ardından{' '}
+              <strong>Okliva Hub (HUB)</strong> moduna geçin.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Field label="Meta Çalışma Modu">
+              <Select
+                value={settingsForm.metaHubMode}
+                onChange={(e) => setSettingsForm({ ...settingsForm, metaHubMode: e.target.value })}
+              >
+                <option value="LOCAL">LOCAL — Sadece Mevcut Yerel Token</option>
+                <option value="DUAL">DUAL — İkili Geçiş (Yerel + Hub)</option>
+                <option value="HUB">HUB — Sadece Okliva Meta Hub</option>
+              </Select>
+            </Field>
+            <Field label="CAPI Test Event Code (opsiyonel)">
+              <Input
+                value={settingsForm.metaHubTestEventCode}
+                onChange={(e) => setSettingsForm({ ...settingsForm, metaHubTestEventCode: e.target.value })}
+                placeholder="TEST12345"
+              />
+            </Field>
+            <Field label="AI Yazışma Bekleme (sn)">
+              <Input
+                type="number"
+                min={0}
+                max={30}
+                value={settingsForm.aiDebounceSeconds}
+                onChange={(e) => setSettingsForm({ ...settingsForm, aiDebounceSeconds: Number(e.target.value) })}
+              />
+            </Field>
+            <Field label="İnsan Devralma Süresi (saat)">
+              <Input
+                type="number"
+                min={0}
+                max={72}
+                value={settingsForm.aiTakeoverHours}
+                onChange={(e) => setSettingsForm({ ...settingsForm, aiTakeoverHours: Number(e.target.value) })}
+              />
+            </Field>
+            <Field label="Mesai Başlangıç">
+              <Input
+                value={settingsForm.aiWorkingHoursStart}
+                onChange={(e) => setSettingsForm({ ...settingsForm, aiWorkingHoursStart: e.target.value })}
+                placeholder="09:00"
+              />
+            </Field>
+            <Field label="Mesai Bitiş">
+              <Input
+                value={settingsForm.aiWorkingHoursEnd}
+                onChange={(e) => setSettingsForm({ ...settingsForm, aiWorkingHoursEnd: e.target.value })}
+                placeholder="19:00"
+              />
+            </Field>
+            <Field label="AI Reklam Maks Günlük Bütçe (₺)">
+              <Input
+                type="number"
+                min={100}
+                value={settingsForm.aiAdsMaxDailyBudget}
+                onChange={(e) => setSettingsForm({ ...settingsForm, aiAdsMaxDailyBudget: Number(e.target.value) })}
+              />
+            </Field>
+            <Field label="AI Reklam Maks Adım Değişimi (%)">
+              <Input
+                type="number"
+                min={5}
+                max={100}
+                value={settingsForm.aiAdsMaxBudgetStepPct}
+                onChange={(e) => setSettingsForm({ ...settingsForm, aiAdsMaxBudgetStepPct: Number(e.target.value) })}
+              />
+            </Field>
+          </div>
+          <Field label="Mesai Dışı Ek AI Talimatı (opsiyonel)">
+            <Textarea
+              rows={2}
+              value={settingsForm.aiAfterHoursPrompt}
+              onChange={(e) => setSettingsForm({ ...settingsForm, aiAfterHoursPrompt: e.target.value })}
+              placeholder="Örn: Şu an kliniğimiz kapalıdır, sabah 09:00'dan itibaren randevunuzu teyit edeceğiz."
+            />
+          </Field>
+          <div className="flex justify-end">
+            <Button type="submit" disabled={busy !== null}>
+              {busy === 'settings' ? 'Kaydediliyor...' : 'Ayarları Kaydet'}
+            </Button>
+          </div>
+        </form>
+      </Card>
+
+      <Card>
+        <div className="px-6 py-4 border-b border-slate-200">
+          <h3 className="font-semibold text-slate-900">Son Hub Webhook Teslimatları</h3>
+          <p className="text-xs text-slate-500 mt-1">okliva.com.tr üzerinden bu kliniğe yönlendirilen olaylar</p>
+        </div>
+        <div className="overflow-x-auto">
+          <Table head={['Tarih', 'Nesne', 'Varlık ID', 'Durum', 'HTTP', 'Hata']}>
+            {(deliveriesQuery.data || []).map((row: any) => (
+              <tr key={row.id}>
+                <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{dateTime(row.createdAt)}</td>
+                <td className="px-4 py-3 text-slate-700">{row.objectType}</td>
+                <td className="px-4 py-3 text-xs text-slate-500">{row.assetId || '-'}</td>
+                <td className="px-4 py-3">
+                  <Badge tone={row.status === 'DELIVERED' ? 'green' : row.status === 'FAILED' ? 'red' : 'amber'}>
+                    {row.status}
+                  </Badge>
+                </td>
+                <td className="px-4 py-3 text-xs text-slate-600">{row.httpStatus || '-'}</td>
+                <td className="px-4 py-3 text-xs text-red-600 max-w-xs truncate">{row.error || '-'}</td>
+              </tr>
+            ))}
+          </Table>
+        </div>
+        {(deliveriesQuery.data || []).length === 0 && <Empty title="Henüz Hub webhook teslimatı yok" />}
+      </Card>
+    </div>
+  );
+};
