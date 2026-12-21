@@ -9,8 +9,13 @@ export const MetaHubPanel: React.FC = () => {
   const [notice, setNotice] = useState<{ tone: 'green' | 'red' | 'amber'; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [waForm, setWaForm] = useState({ wabaId: '', phoneNumberId: '', displayPhoneNumber: '', code: '' });
-  const [assetForm, setAssetForm] = useState({ pageId: '', adAccountId: '', pixelId: '', manualPixelId: '' });
-  const [liveDatasets, setLiveDatasets] = useState<{ matching: any[]; all: any[] } | null>(null);
+  const [assetForm, setAssetForm] = useState<{
+    pageIds: string[];
+    adAccountId: string;
+    pixelId: string;
+    manualPixelId: string;
+  }>({ pageIds: [], adAccountId: '', pixelId: '', manualPixelId: '' });
+  const [liveDatasets, setLiveDatasets] = useState<{ adAccountId: string | null; items: any[] } | null>(null);
   const [diagnoseResult, setDiagnoseResult] = useState<{ ok: boolean; checks: any[] } | null>(null);
   const [settingsForm, setSettingsForm] = useState({
     metaHubMode: 'LOCAL',
@@ -40,12 +45,30 @@ export const MetaHubPanel: React.FC = () => {
   const conn = hub?.connection;
   const settings = data?.settings;
   const assets = conn?.availableAssets || { pages: [], adAccounts: [], pixels: [] };
-  const displayedPixels: any[] = liveDatasets?.all || assets.pixels || [];
-  const matchingPixels: any[] = liveDatasets
-    ? liveDatasets.matching
-    : assetForm.adAccountId
-      ? displayedPixels.filter((p: any) => p.adAccountId === assetForm.adAccountId)
-      : displayedPixels;
+  const connectedPages: any[] =
+    Array.isArray(conn?.connectedPages) && conn.connectedPages.length > 0
+      ? conn.connectedPages
+      : conn?.pageId
+        ? [{ id: conn.pageId, name: conn.pageName || conn.pageId }]
+        : [];
+  const connectedIgAccounts: any[] =
+    Array.isArray(conn?.connectedIgAccounts) && conn.connectedIgAccounts.length > 0
+      ? conn.connectedIgAccounts
+      : conn?.igAccountId
+        ? [{ id: conn.igAccountId, username: conn.igUsername || null, pageName: conn.pageName || null }]
+        : [];
+
+  // STRICT: Only display datasets that belong to the currently selected Ad Account (or its portfolio)!
+  const selectedAdObj = assets.adAccounts.find((a: any) => a.id === assetForm.adAccountId) || null;
+  const scopedPixels: any[] =
+    liveDatasets && liveDatasets.adAccountId === (assetForm.adAccountId || null)
+      ? liveDatasets.items
+      : (assets.pixels || []).filter((p: any) => {
+          if (!assetForm.adAccountId) return false;
+          if (p.adAccountId === assetForm.adAccountId) return true;
+          if (selectedAdObj?.businessId && p.businessId === selectedAdObj.businessId) return true;
+          return false;
+        });
 
   useEffect(() => {
     if (settings) {
@@ -65,40 +88,57 @@ export const MetaHubPanel: React.FC = () => {
 
   useEffect(() => {
     if (conn) {
+      const nextPageIds: string[] =
+        Array.isArray(conn.selectedPageIds) && conn.selectedPageIds.length > 0
+          ? conn.selectedPageIds
+          : conn.pageId
+            ? [conn.pageId]
+            : [];
       setAssetForm((prev) => ({
         ...prev,
-        pageId: conn.pageId || '',
+        pageIds: nextPageIds,
         adAccountId: conn.adAccountId || '',
         pixelId: conn.pixelId || '',
       }));
     }
-  }, [conn?.pageId, conn?.adAccountId, conn?.pixelId]);
+  }, [conn?.pageId, conn?.adAccountId, conn?.pixelId, JSON.stringify(conn?.selectedPageIds || [])]);
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['meta-hub-status'] });
     queryClient.invalidateQueries({ queryKey: ['meta-hub-deliveries'] });
     queryClient.invalidateQueries({ queryKey: ['meta-leads'] });
+    queryClient.invalidateQueries({ queryKey: ['messaging'] });
+  };
+
+  const togglePageSelection = (id: string) => {
+    setAssetForm((prev) => ({
+      ...prev,
+      pageIds: prev.pageIds.includes(id) ? prev.pageIds.filter((x) => x !== id) : [...prev.pageIds, id],
+    }));
   };
 
   const fetchDatasetsForAccount = async (adAccountId?: string) => {
+    if (!adAccountId) {
+      setLiveDatasets({ adAccountId: null, items: [] });
+      return;
+    }
     setBusy('datasets');
     setNotice(null);
     try {
-      const qs = adAccountId ? `?adAccountId=${encodeURIComponent(adAccountId)}` : '';
-      const res = await api.get(`/meta-hub/datasets${qs}`);
+      const res = await api.get(`/meta-hub/datasets?adAccountId=${encodeURIComponent(adAccountId)}`);
       const d = res.data?.data;
-      const matching = d?.matchingDatasets || [];
-      const all = d?.allDatasets || [];
-      setLiveDatasets({ matching, all });
-      if (matching.length > 0 && !matching.some((p: any) => p.id === assetForm.pixelId)) {
-        setAssetForm((prev) => ({ ...prev, pixelId: matching[0].id }));
-      }
+      const items = d?.matchingDatasets || [];
+      setLiveDatasets({ adAccountId, items });
+      setAssetForm((prev) => ({
+        ...prev,
+        pixelId: items.some((p: any) => p.id === prev.pixelId) ? prev.pixelId : items[0]?.id || '',
+      }));
       setNotice({
-        tone: matching.length > 0 ? 'green' : 'amber',
+        tone: items.length > 0 ? 'green' : 'amber',
         text:
-          matching.length > 0
-            ? `Seçili reklam hesabında ${matching.length} veri seti bulundu (tüm portfolyolarda toplam ${all.length}).`
-            : `Bu reklam hesabında veri seti bulunamadı (tüm portfolyolarda toplam ${all.length}). "Otomatik CRM Veri Seti Oluştur" butonunu kullanabilirsiniz.`,
+          items.length > 0
+            ? `Bu reklam hesabı / portfolyoda ${items.length} yetkili veri seti bulundu.`
+            : 'Bu reklam hesabı / portfolyoda veri seti bulunamadı. "+ Otomatik CRM Veri Seti Oluştur" butonunu kullanabilir veya Events Manager ID yapıştırabilirsiniz.',
       });
     } catch (err) {
       setNotice({ tone: 'red', text: apiError(err) });
@@ -117,6 +157,7 @@ export const MetaHubPanel: React.FC = () => {
       const created = res.data?.data?.dataset;
       if (created?.id) {
         setAssetForm((prev) => ({ ...prev, pixelId: created.id, manualPixelId: '' }));
+        setLiveDatasets({ adAccountId: assetForm.adAccountId || null, items: [created, ...scopedPixels.filter((p) => p.id !== created.id)] });
         setNotice({
           tone: 'green',
           text: `Yeni CRM veri seti oluşturuldu ve bağlandı: ${created.name} (${created.id})`,
@@ -157,7 +198,7 @@ export const MetaHubPanel: React.FC = () => {
       const d = res.data?.data;
       setNotice({
         tone: 'green',
-        text: `IG & Messenger senkronizasyonu tamamlandı: ${d?.conversations || 0} konuşma, ${d?.ingested || 0} yeni mesaj (${d?.duplicates || 0} zaten kayıtlı).`,
+        text: `Tüm bağlı hesaplardan senkronizasyon tamamlandı: ${d?.conversations || 0} konuşma, ${d?.ingested || 0} yeni mesaj (${d?.duplicates || 0} zaten kayıtlı).`,
       });
       refresh();
     } catch (err) {
@@ -190,21 +231,35 @@ export const MetaHubPanel: React.FC = () => {
     setBusy('assets');
     setNotice(null);
     try {
-      const chosenPixel = assetForm.manualPixelId.trim() || assetForm.pixelId || null;
+      const manual = assetForm.manualPixelId.trim();
+      const chosenPixel = manual || assetForm.pixelId || null;
       const res = await api.post('/meta-hub/oauth/select-assets', {
-        pageId: assetForm.pageId || undefined,
+        pageIds: assetForm.pageIds,
         adAccountId: assetForm.adAccountId || null,
         pixelId: chosenPixel,
         autoCreateDataset: !chosenPixel,
       });
       const warning = res.data?.data?.datasetWarning;
+      const newConn = res.data?.data?.connection;
+      if (newConn) {
+        setAssetForm((prev) => ({
+          ...prev,
+          pixelId: newConn.pixelId || '',
+          manualPixelId: '',
+        }));
+        if (assetForm.adAccountId) {
+          const updatedPixels = (newConn.availableAssets?.pixels || []).filter(
+            (p: any) => p.adAccountId === assetForm.adAccountId || p.id === newConn.pixelId
+          );
+          setLiveDatasets({ adAccountId: assetForm.adAccountId, items: updatedPixels });
+        }
+      }
       setNotice({
         tone: warning ? 'amber' : 'green',
         text: warning
-          ? `Varlıklar kaydedildi ancak veri seti uyarısı var: ${warning}`
-          : 'Seçili Meta varlıkları kaydedildi ve webhook abonelikleri kuruldu.',
+          ? `Seçilen ${assetForm.pageIds.length} sayfa kaydedildi ancak veri seti uyarısı var: ${warning}`
+          : `${assetForm.pageIds.length} sayfa ve bağlı Instagram hesapları kaydedildi, webhook abonelikleri kuruldu.`,
       });
-      setAssetForm((prev) => ({ ...prev, manualPixelId: '' }));
       refresh();
     } catch (err) {
       setNotice({ tone: 'red', text: apiError(err) });
@@ -322,8 +377,8 @@ export const MetaHubPanel: React.FC = () => {
           <div>
             <h3 className="text-lg font-semibold text-slate-900">Tek Tıkla Okliva Meta Hub Bağlantısı</h3>
             <p className="text-xs text-slate-500 mt-1">
-              Kendi sunucunuzda Meta App veya token tutmadan <strong>okliva.com.tr</strong> üzerinden WhatsApp Cloud API,
-              Instagram DM, Facebook Messenger, Lead Ads, CAPI (CRM) ve Reklam hesabınızı tek tıkla bağlayın.
+              Yetkilendirdiğiniz <strong>tüm Facebook Sayfaları ve Instagram hesapları</strong> otomatik olarak ayrı kanal
+              halinde bağlanır; izin vermediğiniz diğer portfolyo varlıkları listelenmez.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -336,10 +391,10 @@ export const MetaHubPanel: React.FC = () => {
             <Button variant="secondary" onClick={runDiagnose} disabled={busy !== null}>
               {busy === 'diagnose' ? 'Test Ediliyor...' : 'Bağlantıyı Canlı Test Et'}
             </Button>
-            <Button variant="secondary" onClick={syncMessages} disabled={busy !== null || !conn?.pageId}>
+            <Button variant="secondary" onClick={syncMessages} disabled={busy !== null || connectedPages.length === 0}>
               {busy === 'messages' ? 'Çekiliyor...' : 'IG & Messenger Mesajlarını Çek'}
             </Button>
-            <Button variant="secondary" onClick={syncLeads} disabled={busy !== null || !conn?.pageId}>
+            <Button variant="secondary" onClick={syncLeads} disabled={busy !== null || connectedPages.length === 0}>
               {busy === 'leads' ? 'Çekiliyor...' : 'Hub Lead Çek'}
             </Button>
             {conn?.status && conn.status !== 'DISCONNECTED' && (
@@ -353,7 +408,7 @@ export const MetaHubPanel: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="rounded-xl border border-slate-200 p-3 text-xs">
             <div className="text-slate-500">WhatsApp Cloud</div>
-            <div className="mt-1 font-semibold">
+            <div className="mt-1.5 flex flex-wrap gap-1">
               {conn?.phoneNumberId ? (
                 <Badge tone="green">{conn.displayPhoneNumber || 'Bağlı'}</Badge>
               ) : (
@@ -362,16 +417,28 @@ export const MetaHubPanel: React.FC = () => {
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 p-3 text-xs">
-            <div className="text-slate-500">Facebook Messenger / Lead Ads</div>
-            <div className="mt-1 font-semibold">
-              {conn?.pageId ? <Badge tone="green">{conn.pageName || conn.pageId}</Badge> : <Badge tone="slate">Bağlı Değil</Badge>}
+            <div className="text-slate-500">Facebook Sayfaları ({connectedPages.length})</div>
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {connectedPages.length > 0 ? (
+                connectedPages.map((p: any) => (
+                  <Badge key={p.id} tone="green">
+                    {p.name}
+                  </Badge>
+                ))
+              ) : (
+                <Badge tone="slate">Bağlı Değil</Badge>
+              )}
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 p-3 text-xs">
-            <div className="text-slate-500">Instagram DM</div>
-            <div className="mt-1 font-semibold">
-              {conn?.igAccountId ? (
-                <Badge tone="green">{conn.igUsername ? `@${conn.igUsername}` : conn.igAccountId}</Badge>
+            <div className="text-slate-500">Instagram DM ({connectedIgAccounts.length})</div>
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {connectedIgAccounts.length > 0 ? (
+                connectedIgAccounts.map((ig: any) => (
+                  <Badge key={ig.id} tone="green">
+                    {ig.username ? `@${ig.username}` : ig.pageName || ig.id}
+                  </Badge>
+                ))
               ) : (
                 <Badge tone="slate">Bağlı Değil</Badge>
               )}
@@ -379,13 +446,19 @@ export const MetaHubPanel: React.FC = () => {
           </div>
           <div className="rounded-xl border border-slate-200 p-3 text-xs">
             <div className="text-slate-500">CAPI Pixel / Veri Seti</div>
-            <div className="mt-1 font-semibold">
-              {conn?.pixelId ? <Badge tone="green">{conn.pixelName || conn.pixelId}</Badge> : <Badge tone="slate">Bağlı Değil</Badge>}
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {conn?.pixelId ? (
+                <Badge tone="green">
+                  {conn.pixelName || conn.pixelId} ({conn.pixelId})
+                </Badge>
+              ) : (
+                <Badge tone="slate">Seçilmedi</Badge>
+              )}
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 p-3 text-xs">
             <div className="text-slate-500">Reklam Hesabı</div>
-            <div className="mt-1 font-semibold">
+            <div className="mt-1.5 flex flex-wrap gap-1">
               {conn?.adAccountId ? (
                 <Badge tone="green">
                   {conn.adAccountName || conn.adAccountId} {conn.hasAdsManagement ? '(Yönetim)' : '(Okuma)'}
@@ -419,20 +492,13 @@ export const MetaHubPanel: React.FC = () => {
           </div>
         )}
 
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
-          <strong>Instagram DM webhook kontrolü:</strong> Gerçek zamanlı DM gelmesi için (1) Instagram mobil uygulamasında{' '}
-          <em>Ayarlar → Mesajlar ve hikaye yanıtları → Mesaj kontrolleri → Bağlı Araçlar → Mesajlara Erişime İzin Ver</em>{' '}
-          açık olmalıdır. (2) App Review onaylanana kadar harici hesaplardan gelen DM webhook'ları Meta tarafından kısıtlanabilir;
-          ancak <strong>"IG & Messenger Mesajlarını Çek"</strong> butonuyla mevcut konuşmaları hemen çekip doğrulayabilirsiniz.
-        </div>
-
-        {(assets.pages.length > 0 || assets.adAccounts.length > 0 || displayedPixels.length > 0) && (
-          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
+        {(assets.pages.length > 0 || assets.adAccounts.length > 0) && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h4 className="text-sm font-semibold text-slate-900">Aktif Varlık Seçimi & Veri Seti Yönetimi</h4>
+                <h4 className="text-sm font-semibold text-slate-900">Yetkili Varlıklar & Veri Seti Yönetimi</h4>
                 <p className="text-xs text-slate-600">
-                  Reklam hesabını seçtiğinizde o portfolyodaki veri setleri otomatik listelenir; yoksa tek tıkla yeni CRM veri seti oluşturabilirsiniz.
+                  Birden fazla sayfa / Instagram hesabı seçebilirsiniz; hepsi ayrı kanal etiketiyle gelen kutusuna düşer.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -440,36 +506,67 @@ export const MetaHubPanel: React.FC = () => {
                   size="sm"
                   variant="secondary"
                   onClick={() => fetchDatasetsForAccount(assetForm.adAccountId)}
-                  disabled={busy !== null}
+                  disabled={busy !== null || !assetForm.adAccountId}
                 >
                   {busy === 'datasets' ? 'Taranıyor...' : 'Veri Setlerini Yenile'}
                 </Button>
-                <Button size="sm" variant="secondary" onClick={createDataset} disabled={busy !== null || !assetForm.adAccountId}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={createDataset}
+                  disabled={busy !== null || !assetForm.adAccountId}
+                >
                   {busy === 'createDataset' ? 'Oluşturuluyor...' : '+ Otomatik CRM Veri Seti Oluştur'}
                 </Button>
                 <Button size="sm" onClick={saveAssets} disabled={busy !== null}>
-                  Seçimi Kaydet & Abone Ol
+                  Seçimi Kaydet & Tümüne Abone Ol
                 </Button>
               </div>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-              <Field label="Facebook Sayfası (IG dahil)">
-                <Select value={assetForm.pageId} onChange={(e) => setAssetForm({ ...assetForm, pageId: e.target.value })}>
-                  <option value="">Seçiniz...</option>
-                  {assets.pages.map((p: any) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} {p.igUsername ? `(@${p.igUsername})` : ''}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Meta Reklam Hesabı">
+
+            {assets.pages.length > 0 && (
+              <div>
+                <div className="text-xs font-semibold text-slate-700 mb-2">
+                  Bağlı Facebook Sayfaları & Instagram Hesapları ({assetForm.pageIds.length}/{assets.pages.length} seçili)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {assets.pages.map((p: any) => {
+                    const checked = assetForm.pageIds.includes(p.id);
+                    return (
+                      <label
+                        key={p.id}
+                        className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition ${
+                          checked ? 'border-blue-400 bg-white shadow-sm' : 'border-slate-200 bg-white/60 hover:bg-white'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={checked}
+                          onChange={() => togglePageSelection(p.id)}
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 truncate">{p.name}</div>
+                          <div className="text-slate-500 truncate">
+                            {p.igUsername ? `IG: @${p.igUsername}` : p.igAccountId ? `IG ID: ${p.igAccountId}` : 'Bağlı IG yok'}
+                            {p.businessName ? ` · ${p.businessName}` : ''}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <Field label="Yetkili Meta Reklam Hesabı">
                 <Select
                   value={assetForm.adAccountId}
                   onChange={(e) => {
                     const nextAd = e.target.value;
-                    setAssetForm((prev) => ({ ...prev, adAccountId: nextAd, pixelId: '' }));
-                    if (nextAd) void fetchDatasetsForAccount(nextAd);
+                    setAssetForm((prev) => ({ ...prev, adAccountId: nextAd, pixelId: '', manualPixelId: '' }));
+                    void fetchDatasetsForAccount(nextAd);
                   }}
                 >
                   <option value="">Seçiniz...</option>
@@ -480,19 +577,15 @@ export const MetaHubPanel: React.FC = () => {
                   ))}
                 </Select>
               </Field>
-              <Field
-                label={`CAPI Veri Seti (${matchingPixels.length} hesapta / ${displayedPixels.length} toplam)`}
-              >
-                <Select value={assetForm.pixelId} onChange={(e) => setAssetForm({ ...assetForm, pixelId: e.target.value })}>
-                  <option value="">Otomatik seç veya oluştur...</option>
-                  {displayedPixels.map((px: any) => (
-                    <option key={`${px.id}-${px.adAccountId || px.businessId || 'x'}`} value={px.id}>
+              <Field label={`Seçili Hesap Veri Setleri (${scopedPixels.length})`}>
+                <Select
+                  value={assetForm.pixelId}
+                  onChange={(e) => setAssetForm({ ...assetForm, pixelId: e.target.value, manualPixelId: '' })}
+                >
+                  <option value="">{scopedPixels.length > 0 ? 'Veri seti seçin...' : 'Bu hesapta veri seti bulunamadı'}</option>
+                  {scopedPixels.map((px: any) => (
+                    <option key={px.id} value={px.id}>
                       {px.name} ({px.id})
-                      {px.adAccountId === assetForm.adAccountId
-                        ? ' ★ Bu hesap'
-                        : px.businessName
-                          ? ` [${px.businessName}]`
-                          : ''}
                     </option>
                   ))}
                 </Select>
@@ -501,7 +594,7 @@ export const MetaHubPanel: React.FC = () => {
                 <Input
                   value={assetForm.manualPixelId}
                   onChange={(e) => setAssetForm({ ...assetForm, manualPixelId: e.target.value })}
-                  placeholder="Listede yoksa ID yapıştırın"
+                  placeholder="Events Manager ID yapıştırın"
                 />
               </Field>
             </div>

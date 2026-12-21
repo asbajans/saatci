@@ -185,6 +185,7 @@ router.get(
         q: z.string().trim().optional(),
         status: conversationStatusEnum.optional(),
         channelType: channelTypeEnum.optional(),
+        channelId: z.string().uuid().optional(),
         unread: z.enum(['0', '1']).optional(),
         page: z.coerce.number().int().min(1).optional(),
         pageSize: z.coerce.number().int().min(1).max(100).optional(),
@@ -194,7 +195,8 @@ router.get(
     const where: Prisma.ConversationWhereInput = {};
     if (params.status) where.status = params.status;
     if (params.unread === '1') where.unreadCount = { gt: 0 };
-    if (params.channelType) where.channel = { is: { type: params.channelType } };
+    if (params.channelId) where.channelId = params.channelId;
+    else if (params.channelType) where.channel = { is: { type: params.channelType } };
 
     if (params.q) {
       const q = params.q;

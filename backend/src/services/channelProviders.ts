@@ -158,6 +158,7 @@ export async function dispatchChannelMessage(params: {
     const sent = await metaHubSendMessage({
       channel: hubChannel,
       to: recipientId,
+      channelExternalId: channel.externalId,
       text,
     });
     return {

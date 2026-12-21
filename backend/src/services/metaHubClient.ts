@@ -150,8 +150,10 @@ async function hubFetch<T = any>(
 export async function syncMetaHubChannelsFromConnection(conn: {
   pageId?: string | null;
   pageName?: string | null;
+  connectedPages?: Array<{ id: string; name?: string | null; igAccountId?: string | null; igUsername?: string | null }>;
   igAccountId?: string | null;
   igUsername?: string | null;
+  connectedIgAccounts?: Array<{ id: string; username?: string | null; pageId?: string | null; pageName?: string | null }>;
   phoneNumberId?: string | null;
   displayPhoneNumber?: string | null;
 }) {
@@ -183,15 +185,24 @@ export async function syncMetaHubChannelsFromConnection(conn: {
     upserted.push('WHATSAPP');
   }
 
-  if (conn.pageId) {
-    const externalId = String(conn.pageId).trim();
+  const pagesList =
+    Array.isArray(conn.connectedPages) && conn.connectedPages.length > 0
+      ? conn.connectedPages
+      : conn.pageId
+        ? [{ id: conn.pageId, name: conn.pageName || conn.pageId }]
+        : [];
+
+  for (const p of pagesList) {
+    const externalId = String(p.id || '').trim();
+    if (!externalId) continue;
+    const displayName = p.name ? String(p.name) : `Messenger (${externalId})`;
     await prisma.messagingChannel.upsert({
       where: { type_externalId: { type: 'MESSENGER', externalId } },
       create: {
         type: 'MESSENGER',
         provider: 'OKLIVA_META_HUB',
         externalId,
-        name: conn.pageName ? `Messenger (${conn.pageName})` : 'Facebook Messenger (Hub)',
+        name: displayName,
         sessionStatus: 'CONNECTED',
         lastConnectedAt: new Date(),
         autoCreateLead: true,
@@ -199,24 +210,37 @@ export async function syncMetaHubChannelsFromConnection(conn: {
       },
       update: {
         provider: 'OKLIVA_META_HUB',
-        name: conn.pageName ? `Messenger (${conn.pageName})` : undefined,
+        name: displayName,
         sessionStatus: 'CONNECTED',
         lastConnectedAt: new Date(),
         isActive: true,
       },
     });
-    upserted.push('MESSENGER');
+    upserted.push(`MESSENGER:${externalId}`);
   }
 
-  if (conn.igAccountId) {
-    const externalId = String(conn.igAccountId).trim();
+  const igList =
+    Array.isArray(conn.connectedIgAccounts) && conn.connectedIgAccounts.length > 0
+      ? conn.connectedIgAccounts
+      : conn.igAccountId
+        ? [{ id: conn.igAccountId, username: conn.igUsername || null, pageName: conn.pageName || null }]
+        : [];
+
+  for (const ig of igList) {
+    const externalId = String(ig.id || '').trim();
+    if (!externalId) continue;
+    const displayName = ig.username
+      ? `@${ig.username}`
+      : ig.pageName
+        ? `IG (${ig.pageName})`
+        : `Instagram (${externalId})`;
     await prisma.messagingChannel.upsert({
       where: { type_externalId: { type: 'INSTAGRAM', externalId } },
       create: {
         type: 'INSTAGRAM',
         provider: 'OKLIVA_META_HUB',
         externalId,
-        name: conn.igUsername ? `Instagram (@${conn.igUsername})` : 'Instagram DM (Hub)',
+        name: displayName,
         sessionStatus: 'CONNECTED',
         lastConnectedAt: new Date(),
         autoCreateLead: true,
@@ -224,13 +248,13 @@ export async function syncMetaHubChannelsFromConnection(conn: {
       },
       update: {
         provider: 'OKLIVA_META_HUB',
-        name: conn.igUsername ? `Instagram (@${conn.igUsername})` : undefined,
+        name: displayName,
         sessionStatus: 'CONNECTED',
         lastConnectedAt: new Date(),
         isActive: true,
       },
     });
-    upserted.push('INSTAGRAM');
+    upserted.push(`INSTAGRAM:${externalId}`);
   }
 
   return upserted;
@@ -238,7 +262,8 @@ export async function syncMetaHubChannelsFromConnection(conn: {
 
 export async function ensureHubMessagingChannel(
   type: 'WHATSAPP' | 'MESSENGER' | 'INSTAGRAM',
-  externalId: string
+  externalId: string,
+  accountName?: string | null
 ) {
   const id = String(externalId || '').trim();
   if (!id) return null;
@@ -246,20 +271,29 @@ export async function ensureHubMessagingChannel(
     where: { type_externalId: { type, externalId: id } },
   });
   if (existing) {
-    if (existing.provider !== 'OKLIVA_META_HUB') {
+    const needsUpdate =
+      existing.provider !== 'OKLIVA_META_HUB' ||
+      (accountName && existing.name.includes('(Hub)'));
+    if (needsUpdate) {
       return prisma.messagingChannel.update({
         where: { id: existing.id },
-        data: { provider: 'OKLIVA_META_HUB', sessionStatus: 'CONNECTED', isActive: true },
+        data: {
+          provider: 'OKLIVA_META_HUB',
+          sessionStatus: 'CONNECTED',
+          isActive: true,
+          ...(accountName ? { name: accountName } : {}),
+        },
       });
     }
     return existing;
   }
   const label =
-    type === 'WHATSAPP'
+    accountName ||
+    (type === 'WHATSAPP'
       ? 'WhatsApp Cloud (Hub)'
       : type === 'INSTAGRAM'
         ? 'Instagram DM (Hub)'
-        : 'Facebook Messenger (Hub)';
+        : 'Facebook Messenger (Hub)');
   return prisma.messagingChannel.create({
     data: {
       type,
@@ -294,7 +328,9 @@ export async function metaHubStartOAuth(opts: { returnUrl?: string; includeAdsMa
 
 export async function metaHubSelectAssets(input: {
   pageId?: string;
+  pageIds?: string[];
   igAccountId?: string | null;
+  igAccountIds?: string[];
   adAccountId?: string | null;
   pixelId?: string | null;
   autoCreateDataset?: boolean;
@@ -336,6 +372,7 @@ export async function metaHubSyncMessagesToLocal(opts: { platform?: 'instagram' 
       conversations: Array<{
         platform: 'instagram' | 'messenger';
         channelExternalId: string;
+        accountName?: string;
         threadId: string;
         senderId: string;
         senderName: string | null;
@@ -354,7 +391,7 @@ export async function metaHubSyncMessagesToLocal(opts: { platform?: 'instagram' 
 
   for (const conv of conversations) {
     const channelType = conv.platform === 'instagram' ? 'INSTAGRAM' : 'MESSENGER';
-    await ensureHubMessagingChannel(channelType, conv.channelExternalId).catch(() => {});
+    await ensureHubMessagingChannel(channelType, conv.channelExternalId, conv.accountName || null).catch(() => {});
     for (const msg of conv.messages) {
       const outcome = await ingestMessage({
         channelType,
@@ -412,6 +449,7 @@ export async function metaHubGetDeliveries(limit = 30) {
 export async function metaHubSendMessage(params: {
   channel: 'WHATSAPP' | 'INSTAGRAM_DM' | 'MESSENGER';
   to: string;
+  channelExternalId?: string;
   text?: string;
   template?: { name: string; language?: { code: string }; components?: unknown[] };
 }) {

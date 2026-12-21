@@ -361,6 +361,7 @@ const MessagingInbox: React.FC = () => {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [channelFilter, setChannelFilter] = useState('');
+  const [accountFilter, setAccountFilter] = useState('');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -435,7 +436,7 @@ const MessagingInbox: React.FC = () => {
   }, [search]);
 
   const { data: convData, isLoading: conversationsLoading } = useQuery({
-    queryKey: ['messaging', 'conversations', debouncedSearch, statusFilter, channelFilter, unreadOnly],
+    queryKey: ['messaging', 'conversations', debouncedSearch, statusFilter, channelFilter, accountFilter, unreadOnly],
     queryFn: async () =>
       (
         await api.get('/messaging/conversations', {
@@ -443,6 +444,7 @@ const MessagingInbox: React.FC = () => {
             q: debouncedSearch || undefined,
             status: statusFilter || undefined,
             channelType: channelFilter || undefined,
+            channelId: accountFilter || undefined,
             unread: unreadOnly ? '1' : undefined,
           },
         })
@@ -451,6 +453,11 @@ const MessagingInbox: React.FC = () => {
         meta: { total: number; unread: number; page: number; pageSize: number; totalPages: number };
       },
     refetchInterval: 15000,
+  });
+
+  const { data: allChannels = [] } = useQuery({
+    queryKey: ['messaging', 'channels-filter'],
+    queryFn: async () => (await api.get('/messaging/channels')).data.data as MessagingChannel[],
   });
 
   const conversations = convData?.data ?? [];
@@ -973,13 +980,31 @@ const MessagingInbox: React.FC = () => {
                   <option value="PENDING">Beklemede</option>
                   <option value="CLOSED">Kapalı</option>
                 </Select>
-                <Select value={channelFilter} onChange={(event) => setChannelFilter(event.target.value)}>
+                <Select
+                  value={channelFilter}
+                  onChange={(event) => {
+                    setChannelFilter(event.target.value);
+                    setAccountFilter('');
+                  }}
+                >
                   <option value="">Tüm kanallar</option>
                   <option value="WHATSAPP">WhatsApp</option>
                   <option value="MESSENGER">Messenger</option>
                   <option value="INSTAGRAM">Instagram</option>
                 </Select>
               </div>
+              {allChannels.length > 1 && (
+                <Select value={accountFilter} onChange={(event) => setAccountFilter(event.target.value)}>
+                  <option value="">Tüm hesaplar ({allChannels.length})</option>
+                  {allChannels
+                    .filter((ch) => !channelFilter || ch.type === channelFilter)
+                    .map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {CHANNEL_ICON[ch.type]} {ch.name}
+                      </option>
+                    ))}
+                </Select>
+              )}
               <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600">
                 <input
                   type="checkbox"
@@ -1028,9 +1053,12 @@ const MessagingInbox: React.FC = () => {
                             {conversation.lastMessagePreview || 'Mesaj yok'}
                           </span>
                         </span>
-                        <span className="mt-1 flex items-center gap-1">
-                          <Badge tone={conversationTone(conversation.status)}>
+                        <span className="mt-1 flex flex-wrap items-center gap-1">
+                          <Badge tone={CONVERSATION_STATUS_LABEL[conversation.status] ? conversationTone(conversation.status) : 'slate'}>
                             {CONVERSATION_STATUS_LABEL[conversation.status]}
+                          </Badge>
+                          <Badge tone={(CHANNEL_TONE[conversation.channel.type] || 'slate') as any}>
+                            {CHANNEL_ICON[conversation.channel.type]} {conversation.channel.name}
                           </Badge>
                           {conversation.patient && <Badge tone="green">Hasta</Badge>}
                           {conversation.unreadCount > 0 && (
@@ -1057,11 +1085,13 @@ const MessagingInbox: React.FC = () => {
                 <div className="border-b border-slate-200 p-3">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <p className="truncate text-sm font-bold text-slate-900">
                           {displayName(selectedConversation)}
                         </p>
-                        {channelBadge(selectedConversation.channel.type)}
+                        <Badge tone={(CHANNEL_TONE[selectedConversation.channel.type] || 'slate') as any}>
+                          {CHANNEL_ICON[selectedConversation.channel.type]} {selectedConversation.channel.name}
+                        </Badge>
                       </div>
                       <p className="mt-0.5 truncate text-xs text-slate-500">
                         {selectedConversation.contact.phone || selectedConversation.externalThreadId}

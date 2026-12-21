@@ -88,7 +88,9 @@ router.post(
     const body = z
       .object({
         pageId: z.string().trim().optional(),
+        pageIds: z.array(z.string().trim()).optional(),
         igAccountId: z.string().trim().nullable().optional(),
+        igAccountIds: z.array(z.string().trim()).optional(),
         adAccountId: z.string().trim().nullable().optional(),
         pixelId: z.string().trim().nullable().optional(),
         autoCreateDataset: z.boolean().optional(),
