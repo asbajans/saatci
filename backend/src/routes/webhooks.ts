@@ -779,6 +779,11 @@ async function processMetaHubWebhook(envelope: any) {
       if (entry?.id) {
         await ensureHubMessagingChannel('MESSENGER', String(entry.id)).catch(() => {});
       }
+      for (const msgItem of Array.isArray(entry?.messaging) ? entry.messaging : []) {
+        if (msgItem?.recipient?.id && !msgItem?.message?.is_echo) {
+          await ensureHubMessagingChannel('MESSENGER', String(msgItem.recipient.id)).catch(() => {});
+        }
+      }
     }
     const hasMessaging = entries.some((entry: any) => Array.isArray(entry?.messaging) && entry.messaging.length > 0);
     if (hasMessaging) {
@@ -791,6 +796,11 @@ async function processMetaHubWebhook(envelope: any) {
     for (const entry of entries) {
       if (entry?.id) {
         await ensureHubMessagingChannel('INSTAGRAM', String(entry.id)).catch(() => {});
+      }
+      for (const msgItem of Array.isArray(entry?.messaging) ? entry.messaging : []) {
+        if (msgItem?.recipient?.id && !msgItem?.message?.is_echo) {
+          await ensureHubMessagingChannel('INSTAGRAM', String(msgItem.recipient.id)).catch(() => {});
+        }
       }
     }
     await processMessaging(payload, 'INSTAGRAM_DM');

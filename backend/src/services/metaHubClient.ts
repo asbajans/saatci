@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { getOklivaClientCredentials, recordUsage } from './oklivaLicense';
 import { resolveCampaignId, recordLeadCreated } from '../lib/tracking';
+import { ingestMessage } from '../lib/messaging';
 
 export type MetaHubMode = 'LOCAL' | 'DUAL' | 'HUB';
 
@@ -296,6 +297,7 @@ export async function metaHubSelectAssets(input: {
   igAccountId?: string | null;
   adAccountId?: string | null;
   pixelId?: string | null;
+  autoCreateDataset?: boolean;
 }) {
   const res = await hubFetch<{ success: boolean; data: any }>('/oauth/select-assets', {
     method: 'POST',
@@ -305,6 +307,77 @@ export async function metaHubSelectAssets(input: {
     await syncMetaHubChannelsFromConnection(res.data.connection).catch(() => {});
   }
   return res.data;
+}
+
+export async function metaHubFetchDatasets(adAccountId?: string) {
+  const qs = adAccountId ? `?adAccountId=${encodeURIComponent(adAccountId)}` : '';
+  const res = await hubFetch<{ success: boolean; data: any }>(`/datasets${qs}`, { timeoutMs: 30000 });
+  return res.data;
+}
+
+export async function metaHubCreateDataset(input: { adAccountId?: string | null; name?: string }) {
+  const res = await hubFetch<{ success: boolean; data: any }>('/datasets/create', {
+    method: 'POST',
+    body: input,
+    timeoutMs: 25000,
+  });
+  return res.data;
+}
+
+export async function metaHubDiagnose() {
+  const res = await hubFetch<{ success: boolean; data: any }>('/diagnose', { timeoutMs: 25000 });
+  return res.data;
+}
+
+export async function metaHubSyncMessagesToLocal(opts: { platform?: 'instagram' | 'messenger' | 'all'; limit?: number } = {}) {
+  const res = await hubFetch<{
+    success: boolean;
+    data: {
+      conversations: Array<{
+        platform: 'instagram' | 'messenger';
+        channelExternalId: string;
+        threadId: string;
+        senderId: string;
+        senderName: string | null;
+        messages: Array<{ id: string; text: string; direction: 'INBOUND' | 'OUTBOUND'; timestamp: string | null }>;
+      }>;
+    };
+  }>('/messages/sync', {
+    method: 'POST',
+    body: opts,
+    timeoutMs: 30000,
+  });
+
+  const conversations = res.data?.conversations || [];
+  let ingested = 0;
+  let duplicates = 0;
+
+  for (const conv of conversations) {
+    const channelType = conv.platform === 'instagram' ? 'INSTAGRAM' : 'MESSENGER';
+    await ensureHubMessagingChannel(channelType, conv.channelExternalId).catch(() => {});
+    for (const msg of conv.messages) {
+      const outcome = await ingestMessage({
+        channelType,
+        channelExternalId: conv.channelExternalId,
+        senderId: conv.senderId,
+        senderName: conv.senderName,
+        externalId: msg.id,
+        direction: msg.direction,
+        kind: 'TEXT',
+        body: msg.text,
+        timestamp: msg.timestamp ? new Date(msg.timestamp) : new Date(),
+      }).catch(() => null);
+      if (!outcome) continue;
+      if (outcome.duplicate) duplicates += 1;
+      else ingested += 1;
+    }
+  }
+
+  return {
+    conversations: conversations.length,
+    ingested,
+    duplicates,
+  };
 }
 
 export async function metaHubCompleteWhatsAppEmbeddedSignup(input: {

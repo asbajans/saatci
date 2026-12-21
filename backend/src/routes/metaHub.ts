@@ -6,12 +6,16 @@ import { prisma } from '../lib/prisma';
 import {
   getAutomationSettings,
   metaHubCompleteWhatsAppEmbeddedSignup,
+  metaHubCreateDataset,
+  metaHubDiagnose,
   metaHubDisconnect,
+  metaHubFetchDatasets,
   metaHubGetDeliveries,
   metaHubGetStatus,
   metaHubSelectAssets,
   metaHubStartOAuth,
   metaHubSyncLeadsToLocal,
+  metaHubSyncMessagesToLocal,
   saveAutomationSettings,
   syncMetaHubChannelsFromConnection,
 } from '../services/metaHubClient';
@@ -87,9 +91,55 @@ router.post(
         igAccountId: z.string().trim().nullable().optional(),
         adAccountId: z.string().trim().nullable().optional(),
         pixelId: z.string().trim().nullable().optional(),
+        autoCreateDataset: z.boolean().optional(),
       })
       .parse(req.body || {});
     const data = await metaHubSelectAssets(body);
+    res.json({ success: true, data });
+  })
+);
+
+router.get(
+  '/datasets',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const adAccountId = typeof req.query.adAccountId === 'string' ? req.query.adAccountId : undefined;
+    const data = await metaHubFetchDatasets(adAccountId);
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
+  '/datasets/create',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const body = z
+      .object({
+        adAccountId: z.string().trim().nullable().optional(),
+        name: z.string().trim().max(120).optional(),
+      })
+      .parse(req.body || {});
+    const data = await metaHubCreateDataset(body);
+    res.json({ success: true, data });
+  })
+);
+
+router.get(
+  '/diagnose',
+  asyncHandler(async (_req: AuthRequest, res: Response) => {
+    const data = await metaHubDiagnose();
+    res.json({ success: true, data });
+  })
+);
+
+router.post(
+  '/messages/sync',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const body = z
+      .object({
+        platform: z.enum(['instagram', 'messenger', 'all']).default('all'),
+        limit: z.coerce.number().int().min(3).max(25).optional(),
+      })
+      .parse(req.body || {});
+    const data = await metaHubSyncMessagesToLocal(body);
     res.json({ success: true, data });
   })
 );
