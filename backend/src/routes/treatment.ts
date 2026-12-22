@@ -57,9 +57,20 @@ const treatmentPlanUpdateSchema = z.object({
 const statusEnum = z.enum(['DRAFT', 'APPROVED', 'IN_PROGRESS', 'COMPLETED']);
 
 const includeRelations = {
-  patient: { select: { id: true, hastaNo: true, name: true, surname: true } },
+  patient: {
+    select: {
+      id: true,
+      hastaNo: true,
+      name: true,
+      surname: true,
+      phone: true,
+      tc: true,
+      email: true,
+    },
+  },
   createdBy: { select: { id: true, name: true, role: true } },
   doctor: { select: { id: true, name: true, role: true } },
+  tariff: { select: { id: true, name: true, year: true } },
   campaign: { select: { id: true, name: true, channel: true } },
   items: { orderBy: { stepOrder: 'asc' as const } },
   invoices: true,

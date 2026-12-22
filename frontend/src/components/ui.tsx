@@ -171,11 +171,13 @@ export const Modal: React.FC<{
   children: React.ReactNode;
   footer?: React.ReactNode;
   wide?: boolean;
-}> = ({ open, onClose, title, children, footer, wide }) => {
+  extraWide?: boolean;
+}> = ({ open, onClose, title, children, footer, wide, extraWide }) => {
   if (!open) return null;
+  const widthClass = extraWide ? 'max-w-6xl' : wide ? 'max-w-4xl' : 'max-w-lg';
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4">
-      <div className={`w-full ${wide ? 'max-w-4xl' : 'max-w-lg'} bg-white rounded-xl shadow-2xl my-8`}>
+      <div className={`w-full ${widthClass} bg-white rounded-xl shadow-2xl my-8`}>
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
           <h2 className="text-lg font-bold text-slate-900">{title}</h2>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-600 text-2xl leading-none">

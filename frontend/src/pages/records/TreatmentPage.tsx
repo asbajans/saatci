@@ -4,7 +4,31 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { useAppStore } from '../../store/appStore';
 import { PatientPicker } from '../../components/PatientPicker';
-import { Badge, Button, Card, Empty, Field, Input, LoadingText, Modal, PageHeader, SearchSelect, Select, Table } from '../../components/ui';
+import {
+  CatalogServiceOption,
+  TreatmentDentalChart,
+  buildTreatmentColorSummary,
+  getItemColorKey,
+} from '../../components/TreatmentDentalChart';
+import {
+  PrintableTreatmentPlan,
+  TreatmentPlanPrintView,
+} from '../../components/TreatmentPlanPrintView';
+import {
+  Badge,
+  Button,
+  Card,
+  Empty,
+  Field,
+  Input,
+  LoadingText,
+  Modal,
+  PageHeader,
+  SearchSelect,
+  Select,
+  Table,
+  Textarea,
+} from '../../components/ui';
 import {
   INVOICE_STATUS_LABEL,
   PLAN_STATUS_LABEL,
@@ -36,6 +60,40 @@ const newItem = (): ItemForm => ({
   vatRate: '',
 });
 
+const isEmptyItem = (item: ItemForm) =>
+  !item.toothNo.trim() && !item.serviceId && !item.treatment.trim() && item.price === '';
+
+function savedPlanToPrintable(plan: any): PrintableTreatmentPlan {
+  const items = (plan.items || []).map((item: any) => ({
+    stepOrder: item.stepOrder,
+    toothNo: item.toothNo,
+    serviceId: item.serviceId,
+    code: item.code,
+    treatment: item.treatment,
+    price: item.price,
+    quantity: item.quantity || 1,
+    vatRate: item.vatRate,
+    discount: item.discount,
+  }));
+  return {
+    id: plan.id,
+    status: plan.status || 'DRAFT',
+    createdAt: plan.createdAt,
+    approvedAt: plan.approvedAt,
+    patient: plan.patient || null,
+    doctorName: plan.doctor?.name || undefined,
+    createdByName: plan.createdBy?.name || undefined,
+    tariffName: plan.tariff ? `${plan.tariff.year} · ${plan.tariff.name}` : undefined,
+    channel: plan.channel || undefined,
+    campaignName: plan.campaign?.name || undefined,
+    items,
+    discount: Number(plan.discount) || 0,
+    totalPrice: Number(plan.totalPrice) || 0,
+    paymentNote: plan.paymentPlan?.note || undefined,
+    notes: plan.notes || undefined,
+  };
+}
+
 export const TreatmentPage: React.FC = () => {
   const { user } = useAppStore();
   const queryClient = useQueryClient();
@@ -43,12 +101,14 @@ export const TreatmentPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<any | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [printPlan, setPrintPlan] = useState<PrintableTreatmentPlan | null>(null);
   const [patientId, setPatientId] = useState('');
   const [doctorId, setDoctorId] = useState('');
   const [tariffId, setTariffId] = useState('');
-  const [items, setItems] = useState<ItemForm[]>([newItem()]);
+  const [items, setItems] = useState<ItemForm[]>([]);
   const [discount, setDiscount] = useState('');
   const [paymentNote, setPaymentNote] = useState('');
+  const [planNotes, setPlanNotes] = useState('');
   const [doctorFilter, setDoctorFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
 
@@ -72,10 +132,21 @@ export const TreatmentPage: React.FC = () => {
     queryFn: async () => (await api.get('/catalog/services')).data.data as any[],
   });
 
-  const serviceOptions = [
-    { value: '', label: 'Hizmet Secin' },
-    ...(services || []).map((s: any) => ({ value: s.id, label: `${s.category} - ${s.name} (${String(s.price)})` })),
-  ];
+  const { data: patients = [] } = useQuery({
+    queryKey: ['patients'],
+    queryFn: async () => (await api.get('/patients')).data.data as any[],
+  });
+
+  const serviceOptions = useMemo(
+    () => [
+      { value: '', label: 'Hizmet Seçin' },
+      ...(services || []).map((s: any) => ({
+        value: s.id,
+        label: `${s.category} - ${s.name} (${String(s.price)})`,
+      })),
+    ],
+    [services]
+  );
 
   const { data: doctors = [] } = useQuery({
     queryKey: ['catalog-dentists'],
@@ -93,10 +164,26 @@ export const TreatmentPage: React.FC = () => {
     queryFn: async () => (await api.get(`/treatment/${detailId}`)).data.data as any,
   });
 
-  const total = useMemo(() => {
-    const sum = items.reduce((acc, item) => acc + (Number(item.price) || 0) * item.quantity, 0);
-    return Math.max(0, sum - (Number(discount) || 0));
-  }, [items, discount]);
+  const validItems = useMemo(
+    () => items.filter((item) => item.treatment.trim() && item.price !== ''),
+    [items]
+  );
+
+  const editorColorSummary = useMemo(() => buildTreatmentColorSummary(items), [items]);
+  const detailColorSummary = useMemo(
+    () => buildTreatmentColorSummary(detail?.items || []),
+    [detail?.items]
+  );
+
+  const subtotal = useMemo(
+    () => validItems.reduce((acc, item) => acc + (Number(item.price) || 0) * item.quantity, 0),
+    [validItems]
+  );
+
+  const total = useMemo(
+    () => Math.max(0, subtotal - (Number(discount) || 0)),
+    [subtotal, discount]
+  );
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['treatment-plans'] });
@@ -109,9 +196,10 @@ export const TreatmentPage: React.FC = () => {
     setPatientId('');
     setDoctorId('');
     setTariffId('');
-    setItems([newItem()]);
+    setItems([]);
     setDiscount('');
     setPaymentNote('');
+    setPlanNotes('');
     setEditingPlan(null);
   };
 
@@ -141,6 +229,7 @@ export const TreatmentPage: React.FC = () => {
     setTariffId(plan.tariffId || '');
     setDiscount(plan.discount !== null && plan.discount !== undefined ? String(plan.discount) : '');
     setPaymentNote(plan.paymentPlan?.note || '');
+    setPlanNotes(plan.notes || '');
     const nextItems = (plan.items || []).map((item: any) => ({
       toothNo: item.toothNo || '',
       serviceId: item.serviceId || '',
@@ -151,32 +240,118 @@ export const TreatmentPage: React.FC = () => {
       quantity: item.quantity || 1,
       vatRate: item.vatRate !== null && item.vatRate !== undefined ? String(item.vatRate) : '',
     }));
-    setItems(nextItems.length > 0 ? nextItems : [newItem()]);
+    setItems(nextItems);
     setCreateOpen(true);
   };
 
+  const buildPayloadItems = () =>
+    validItems.map((item, index) => ({
+      toothNo: item.toothNo.trim() || undefined,
+      serviceId: item.serviceId || undefined,
+      tariffItemId: item.tariffItemId || undefined,
+      code: item.code || undefined,
+      treatment: item.treatment.trim(),
+      price: String(item.price),
+      quantity: item.quantity,
+      vatRate: item.vatRate !== '' ? Number(item.vatRate) : undefined,
+      stepOrder: index + 1,
+    }));
+
+  const handleAddServiceForTooth = (toothNo: string, service: CatalogServiceOption) => {
+    const nextEntry: ItemForm = {
+      toothNo,
+      serviceId: service.id,
+      tariffItemId: service.tariffItemId || '',
+      code: service.code || '',
+      treatment: `${service.category} - ${service.name}`,
+      price: String(service.price ?? ''),
+      quantity: 1,
+      vatRate: service.vatRate !== null && service.vatRate !== undefined ? String(service.vatRate) : '',
+    };
+    setItems((prev) => {
+      if (prev.length === 1 && isEmptyItem(prev[0])) {
+        return [nextEntry];
+      }
+      return [...prev, nextEntry];
+    });
+  };
+
+  const handleAddCustomForTooth = (toothNo: string, treatment: string, price: string) => {
+    const nextEntry: ItemForm = {
+      toothNo,
+      serviceId: '',
+      tariffItemId: '',
+      code: '',
+      treatment,
+      price,
+      quantity: 1,
+      vatRate: '',
+    };
+    setItems((prev) => {
+      if (prev.length === 1 && isEmptyItem(prev[0])) {
+        return [nextEntry];
+      }
+      return [...prev, nextEntry];
+    });
+  };
+
+  const handleRemoveItem = (index: number) => {
+    setItems((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const buildCurrentPrintable = (): PrintableTreatmentPlan => {
+    const patientObj =
+      editingPlan?.patient ||
+      patients.find((p: any) => p.id === patientId) ||
+      null;
+    const doctorObj = doctors.find((d: any) => d.id === doctorId);
+    const tariffObj = tariffs.find((t: any) => t.id === tariffId);
+    return {
+      id: editingPlan?.id,
+      status: editingPlan?.status || 'DRAFT',
+      createdAt: editingPlan?.createdAt || new Date().toISOString(),
+      approvedAt: editingPlan?.approvedAt || null,
+      patient: patientObj,
+      doctorName: doctorObj?.name || editingPlan?.doctor?.name || undefined,
+      createdByName: editingPlan?.createdBy?.name || user?.name || undefined,
+      tariffName: tariffObj
+        ? `${tariffObj.year} · ${tariffObj.name}`
+        : editingPlan?.tariff
+          ? `${editingPlan.tariff.year} · ${editingPlan.tariff.name}`
+          : undefined,
+      channel: editingPlan?.channel || undefined,
+      campaignName: editingPlan?.campaign?.name || undefined,
+      items: validItems.map((item, idx) => ({
+        stepOrder: idx + 1,
+        toothNo: item.toothNo || null,
+        serviceId: item.serviceId || null,
+        code: item.code || null,
+        treatment: item.treatment,
+        price: item.price,
+        quantity: item.quantity,
+        vatRate: item.vatRate || null,
+      })),
+      discount: Number(discount) || 0,
+      totalPrice: total,
+      paymentNote: paymentNote.trim() || undefined,
+      notes: planNotes.trim() || undefined,
+    };
+  };
+
   const createMutation = useMutation({
-    mutationFn: async () => {
-      await api.post('/treatment', {
-        patientId,
-        doctorId: doctorId || undefined,
-        tariffId: tariffId || undefined,
-        totalPrice: String(total),
-        discount: String(Number(discount) || 0),
-        paymentPlan: paymentNote ? { note: paymentNote } : undefined,
-        items: items.map((item, index) => ({
-          toothNo: item.toothNo || undefined,
-          serviceId: item.serviceId || undefined,
-          tariffItemId: item.tariffItemId || undefined,
-          code: item.code || undefined,
-          treatment: item.treatment,
-          price: item.price,
-          quantity: item.quantity,
-          vatRate: item.vatRate !== '' ? Number(item.vatRate) : undefined,
-          stepOrder: index + 1,
-        })),
-      });
-    },
+    mutationFn: async () =>
+      (
+        await api.post('/treatment', {
+          patientId,
+          doctorId: doctorId || undefined,
+          tariffId: tariffId || undefined,
+          totalPrice: String(total),
+          discount: String(Number(discount) || 0),
+          notes: planNotes.trim() || undefined,
+          paymentPlan: paymentNote ? { note: paymentNote } : undefined,
+          items: buildPayloadItems(),
+        })
+      ).data.data as any,
     onSuccess: () => {
       invalidate();
       closeForm();
@@ -186,25 +361,18 @@ export const TreatmentPage: React.FC = () => {
 
   const updateMutation = useMutation({
     mutationFn: async () => {
-      if (!editingPlan) return;
-      await api.patch(`/treatment/${editingPlan.id}`, {
-        doctorId: doctorId || undefined,
-        tariffId: tariffId || undefined,
-        totalPrice: String(total),
-        discount: String(Number(discount) || 0),
-        paymentPlan: paymentNote ? { note: paymentNote } : undefined,
-        items: items.map((item, index) => ({
-          toothNo: item.toothNo || undefined,
-          serviceId: item.serviceId || undefined,
-          tariffItemId: item.tariffItemId || undefined,
-          code: item.code || undefined,
-          treatment: item.treatment,
-          price: item.price,
-          quantity: item.quantity,
-          vatRate: item.vatRate !== '' ? Number(item.vatRate) : undefined,
-          stepOrder: index + 1,
-        })),
-      });
+      if (!editingPlan) return null;
+      return (
+        await api.patch(`/treatment/${editingPlan.id}`, {
+          doctorId: doctorId || undefined,
+          tariffId: tariffId || undefined,
+          totalPrice: String(total),
+          discount: String(Number(discount) || 0),
+          notes: planNotes.trim() || null,
+          paymentPlan: paymentNote ? { note: paymentNote } : undefined,
+          items: buildPayloadItems(),
+        })
+      ).data.data as any;
     },
     onSuccess: () => {
       invalidate();
@@ -212,6 +380,19 @@ export const TreatmentPage: React.FC = () => {
     },
     onError: (err) => alert(apiError(err)),
   });
+
+  const handleSaveAndPrint = async () => {
+    try {
+      const saved = editingPlan
+        ? await updateMutation.mutateAsync()
+        : await createMutation.mutateAsync();
+      if (saved) {
+        setPrintPlan(savedPlanToPrintable(saved));
+      }
+    } catch {
+      // onError already displays the error
+    }
+  };
 
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => {
@@ -241,13 +422,18 @@ export const TreatmentPage: React.FC = () => {
     onError: (err) => alert(apiError(err)),
   });
 
-  const validItems = items.filter((item) => item.treatment.trim() && item.price !== '');
+  const saveDisabled =
+    !patientId ||
+    !doctorId ||
+    validItems.length === 0 ||
+    createMutation.isPending ||
+    updateMutation.isPending;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Tedavi Planları"
-        subtitle="Tedavi kalemleri, fiyatlar, onay ve uygulama durumu"
+        subtitle="Diş şeması üzerinden hizmet seçimi, renkli planlama, onay ve yazıcı çıktısı"
         action={canManage ? <Button onClick={openCreate}>+ Yeni Tedavi Planı</Button> : undefined}
       />
 
@@ -336,6 +522,13 @@ export const TreatmentPage: React.FC = () => {
                         ))}
                       </Select>
                     )}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setPrintPlan(savedPlanToPrintable(plan))}
+                    >
+                      Yazdır
+                    </Button>
                     <Button size="sm" variant="secondary" onClick={() => setDetailId(plan.id)}>
                       Detay
                     </Button>
@@ -351,21 +544,22 @@ export const TreatmentPage: React.FC = () => {
         open={createOpen}
         onClose={closeForm}
         title={editingPlan ? 'Tedavi Planını Düzenle' : 'Yeni Tedavi Planı'}
-        wide
+        extraWide
         footer={
-          <>
+          <div className="flex flex-wrap items-center justify-end gap-2 w-full">
             <Button variant="secondary" onClick={closeForm}>
               Vazgeç
             </Button>
             <Button
+              variant="secondary"
+              disabled={validItems.length === 0}
+              onClick={() => setPrintPlan(buildCurrentPrintable())}
+            >
+              Yazdır / Önizle
+            </Button>
+            <Button
               onClick={() => (editingPlan ? updateMutation.mutate() : createMutation.mutate())}
-              disabled={
-                !patientId ||
-                !doctorId ||
-                validItems.length === 0 ||
-                createMutation.isPending ||
-                updateMutation.isPending
-              }
+              disabled={saveDisabled}
             >
               {editingPlan
                 ? updateMutation.isPending
@@ -375,7 +569,16 @@ export const TreatmentPage: React.FC = () => {
                   ? 'Kaydediliyor...'
                   : 'Planı Kaydet'}
             </Button>
-          </>
+            <Button
+              variant="success"
+              onClick={handleSaveAndPrint}
+              disabled={saveDisabled}
+            >
+              {createMutation.isPending || updateMutation.isPending
+                ? 'Kaydediliyor...'
+                : 'Kaydet ve Yazdır'}
+            </Button>
+          </div>
         }
       >
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -389,7 +592,10 @@ export const TreatmentPage: React.FC = () => {
               />
             </Field>
           ) : (
-            <Field label="Hasta *" hint="Ad, telefon veya TC ile arayın. Kayıtlı değilse aynı ekrandan yeni hasta oluşturabilirsiniz.">
+            <Field
+              label="Hasta *"
+              hint="Ad, telefon veya TC ile arayın. Kayıtlı değilse aynı ekrandan yeni hasta oluşturabilirsiniz."
+            >
               <PatientPicker value={patientId} onChange={setPatientId} />
             </Field>
           )}
@@ -415,111 +621,191 @@ export const TreatmentPage: React.FC = () => {
           </Field>
         </div>
 
-        <div className="space-y-2">
-          <p className="text-sm font-medium text-slate-700">Tedavi Kalemleri</p>
-          {items.map((item, index) => (
-            <div key={index} className="grid grid-cols-12 gap-2 items-end">
-              <div className="col-span-2">
-                <Input
-                  placeholder="Diş No"
-                  value={item.toothNo}
-                  onChange={(e) => {
-                    const next = [...items];
-                    next[index] = { ...item, toothNo: e.target.value };
-                    setItems(next);
-                  }}
-                />
-              </div>
-              <div className="col-span-4">
-                <SearchSelect
-                  value={item.serviceId}
-                  onChange={(serviceId) => {
-                    const next = [...items];
-                    const service = (services || []).find((s: any) => s.id === serviceId);
-                    next[index] = {
-                      ...item,
-                      serviceId,
-                      tariffItemId: service?.tariffItemId || '',
-                      code: service?.code || '',
-                      vatRate: service?.vatRate !== undefined ? String(service.vatRate) : item.vatRate,
-                      treatment: service ? `${service.category} - ${service.name}` : item.treatment,
-                      price: service ? String(service.price) : item.price,
-                    };
-                    setItems(next);
-                  }}
-                  options={serviceOptions}
-                  placeholder="Hizmet Secin"
-                />
-              </div>
-              <div className="col-span-2">
-                <Input
-                  type="number"
-                  placeholder="Fiyat"
-                  value={item.price}
-                  onChange={(e) => {
-                    const next = [...items];
-                    next[index] = { ...item, price: e.target.value };
-                    setItems(next);
-                  }}
-                />
-              </div>
-              <div className="col-span-1">
-                <Input
-                  type="number"
-                  min={1}
-                  placeholder="Adet"
-                  value={item.quantity}
-                  onChange={(e) => {
-                    const next = [...items];
-                    next[index] = { ...item, quantity: Math.max(1, Number(e.target.value) || 1) };
-                    setItems(next);
-                  }}
-                />
-              </div>
-              <div className="col-span-2">
-                <Input
-                  type="number"
-                  min={0}
-                  max={100}
-                  placeholder="KDV %"
-                  value={item.vatRate}
-                  onChange={(e) => {
-                    const next = [...items];
-                    next[index] = { ...item, vatRate: e.target.value };
-                    setItems(next);
-                  }}
-                />
-              </div>
-              <div className="col-span-1">
-                <Button
-                  variant="danger"
-                  size="sm"
-                  className="w-full"
-                  onClick={() => setItems(items.length > 1 ? items.filter((_, i) => i !== index) : items)}
-                >
-                  Sil
-                </Button>
-              </div>
-            </div>
-          ))}
-          <Button variant="secondary" size="sm" onClick={() => setItems([...items, newItem()])}>
-            + Kalem Ekle
-          </Button>
+        {/* Interactive Graphic Dental Chart */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
+          <TreatmentDentalChart
+            items={items}
+            services={services}
+            onAddServiceForTooth={handleAddServiceForTooth}
+            onAddCustomForTooth={handleAddCustomForTooth}
+            onRemoveItem={handleRemoveItem}
+          />
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
+        {/* Itemized Services List */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-sm font-semibold text-slate-800">
+                Seçilen Hizmetler / Tedavi Kalemleri ({validItems.length})
+              </p>
+              <p className="text-xs text-slate-500">
+                Her renk yukarıdaki diş şemasındaki ilgili tedavi kalemini temsil eder.
+              </p>
+            </div>
+            <Button variant="secondary" size="sm" onClick={() => setItems([...items, newItem()])}>
+              + Genel Hizmet Ekle (Dişsiz)
+            </Button>
+          </div>
+
+          {items.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
+              Henüz hizmet eklenmedi. Yukarıdaki diş şemasından bir dişe tıklayarak hizmet seçebilir veya
+              &quot;+ Genel Hizmet Ekle (Dişsiz)&quot; butonunu kullanabilirsiniz.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {items.map((item, index) => {
+                const color = editorColorSummary.colorByKey.get(getItemColorKey(item));
+                const rowTotal = (Number(item.price) || 0) * (Math.max(1, item.quantity) || 1);
+                return (
+                  <div
+                    key={index}
+                    className="grid grid-cols-12 gap-2 items-center rounded-lg border border-slate-200 bg-white p-2"
+                    style={color ? { borderLeftWidth: 4, borderLeftColor: color.hex } : undefined}
+                  >
+                    <div className="col-span-3 sm:col-span-1 flex items-center gap-1.5">
+                      <span
+                        className="inline-block h-3 w-3 shrink-0 rounded-full border border-black/10"
+                        style={{ backgroundColor: color?.hex || '#E2E8F0' }}
+                        title={item.treatment || 'Atanmadı'}
+                      />
+                      <Input
+                        placeholder="Diş"
+                        value={item.toothNo}
+                        onChange={(e) => {
+                          const next = [...items];
+                          next[index] = { ...item, toothNo: e.target.value };
+                          setItems(next);
+                        }}
+                      />
+                    </div>
+                    <div className="col-span-9 sm:col-span-4">
+                      <SearchSelect
+                        value={item.serviceId}
+                        onChange={(serviceId) => {
+                          const next = [...items];
+                          const service = (services || []).find((s: any) => s.id === serviceId);
+                          next[index] = {
+                            ...item,
+                            serviceId,
+                            tariffItemId: service?.tariffItemId || '',
+                            code: service?.code || '',
+                            vatRate: service?.vatRate !== undefined ? String(service.vatRate) : item.vatRate,
+                            treatment: service ? `${service.category} - ${service.name}` : item.treatment,
+                            price: service ? String(service.price) : item.price,
+                          };
+                          setItems(next);
+                        }}
+                        options={serviceOptions}
+                        placeholder={item.treatment || 'Hizmet Seçin'}
+                      />
+                    </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <Input
+                        type="number"
+                        placeholder="Fiyat"
+                        value={item.price}
+                        onChange={(e) => {
+                          const next = [...items];
+                          next[index] = { ...item, price: e.target.value };
+                          setItems(next);
+                        }}
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <Input
+                        type="number"
+                        min={1}
+                        placeholder="Adet"
+                        value={item.quantity}
+                        onChange={(e) => {
+                          const next = [...items];
+                          next[index] = { ...item, quantity: Math.max(1, Number(e.target.value) || 1) };
+                          setItems(next);
+                        }}
+                      />
+                    </div>
+                    <div className="col-span-3 sm:col-span-1">
+                      <Input
+                        type="number"
+                        min={0}
+                        max={100}
+                        placeholder="KDV%"
+                        value={item.vatRate}
+                        onChange={(e) => {
+                          const next = [...items];
+                          next[index] = { ...item, vatRate: e.target.value };
+                          setItems(next);
+                        }}
+                      />
+                    </div>
+                    <div className="col-span-6 sm:col-span-2 text-right text-xs font-bold text-slate-800 pr-1">
+                      {money(rowTotal)}
+                    </div>
+                    <div className="col-span-6 sm:col-span-1">
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        className="w-full"
+                        onClick={() => handleRemoveItem(index)}
+                      >
+                        Sil
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Field label="İndirim (TL)">
             <Input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} />
           </Field>
           <Field label="Ödeme Planı Notu">
             <Input value={paymentNote} onChange={(e) => setPaymentNote(e.target.value)} placeholder="örn. 3 taksit" />
           </Field>
+          <Field label="Plan Notu" className="md:col-span-2">
+            <Textarea
+              rows={2}
+              value={planNotes}
+              onChange={(e) => setPlanNotes(e.target.value)}
+              placeholder="Yazıcı çıktısında görünecek hekim / tedavi notu..."
+            />
+          </Field>
         </div>
 
-        <div className="text-right text-lg font-bold text-slate-900">Toplam: {money(total)}</div>
+        <div className="flex flex-wrap items-center justify-end gap-6 border-t border-slate-200 pt-3 text-right">
+          {Number(discount) > 0 && (
+            <>
+              <span className="text-sm text-slate-500">Ara Toplam: {money(subtotal)}</span>
+              <span className="text-sm text-emerald-700">İndirim: - {money(Number(discount) || 0)}</span>
+            </>
+          )}
+          <span className="text-lg font-bold text-slate-900">Toplam: {money(total)}</span>
+        </div>
       </Modal>
 
-      <Modal open={!!detailId} onClose={() => setDetailId(null)} title="Tedavi Planı Detayı" wide>
+      <Modal
+        open={!!detailId}
+        onClose={() => setDetailId(null)}
+        title="Tedavi Planı Detayı"
+        extraWide
+        footer={
+          detail ? (
+            <>
+              <Button variant="secondary" onClick={() => setDetailId(null)}>
+                Kapat
+              </Button>
+              <Button onClick={() => setPrintPlan(savedPlanToPrintable(detail))}>
+                Yazdır / PDF
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
         {!detail ? (
           <LoadingText />
         ) : (
@@ -569,17 +855,34 @@ export const TreatmentPage: React.FC = () => {
             {detail.paymentPlan?.note && (
               <p className="text-sm text-slate-500">Ödeme planı: {detail.paymentPlan.note}</p>
             )}
-            <Table head={['Sıra', 'Diş', 'Tedavi', 'Adet', 'Birim Fiyat', 'Toplam']}>
-              {detail.items?.map((item: any) => (
-                <tr key={item.id}>
-                  <td className="px-4 py-2">{item.stepOrder}</td>
-                  <td className="px-4 py-2">{item.toothNo || '-'}</td>
-                  <td className="px-4 py-2 font-medium">{item.treatment}</td>
-                  <td className="px-4 py-2">{item.quantity}</td>
-                  <td className="px-4 py-2">{money(item.price)}</td>
-                  <td className="px-4 py-2 font-semibold">{money(Number(item.price) * item.quantity)}</td>
-                </tr>
-              ))}
+            {detail.notes && (
+              <p className="text-sm text-slate-500">Plan notu: {detail.notes}</p>
+            )}
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
+              <TreatmentDentalChart items={detail.items || []} readOnly />
+            </div>
+
+            <Table head={['Sıra', 'Renk', 'Diş', 'Tedavi', 'Adet', 'Birim Fiyat', 'Toplam']}>
+              {detail.items?.map((item: any) => {
+                const color = detailColorSummary.colorByKey.get(getItemColorKey(item));
+                return (
+                  <tr key={item.id}>
+                    <td className="px-4 py-2">{item.stepOrder}</td>
+                    <td className="px-4 py-2">
+                      <span
+                        className="inline-block h-3.5 w-3.5 rounded"
+                        style={{ backgroundColor: color?.hex || '#CBD5E1' }}
+                      />
+                    </td>
+                    <td className="px-4 py-2">{item.toothNo || '-'}</td>
+                    <td className="px-4 py-2 font-medium">{item.treatment}</td>
+                    <td className="px-4 py-2">{item.quantity}</td>
+                    <td className="px-4 py-2">{money(item.price)}</td>
+                    <td className="px-4 py-2 font-semibold">{money(Number(item.price) * item.quantity)}</td>
+                  </tr>
+                );
+              })}
             </Table>
             <div>
               <h4 className="font-semibold text-slate-800 mb-2">Faturalar</h4>
@@ -603,9 +906,8 @@ export const TreatmentPage: React.FC = () => {
           </div>
         )}
       </Modal>
+
+      <TreatmentPlanPrintView plan={printPlan} onClose={() => setPrintPlan(null)} />
     </div>
   );
 };
-
-
-
