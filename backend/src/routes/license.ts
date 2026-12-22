@@ -18,7 +18,17 @@ router.get(
   '/',
   asyncHandler(async (_req: AuthRequest, res: Response) => {
     const state = await getLicenseState();
-    res.json({ success: true, data: state });
+    if (state.configured && !state.clinicCode) {
+      void verifyLicenseWithOkliva().catch(() => {});
+    }
+    const envClinicCode = String(process.env.MOBILE_CLINIC_CODE || '').trim().toUpperCase() || null;
+    res.json({
+      success: true,
+      data: {
+        ...state,
+        clinicCode: state.clinicCode || envClinicCode,
+      },
+    });
   })
 );
 

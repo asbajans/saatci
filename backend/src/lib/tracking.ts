@@ -4,6 +4,7 @@ import { prisma } from './prisma';
 import { decryptConfig } from './secrets';
 import { graphRequest } from './graph';
 import { getAutomationSettings, metaHubSendCapiEvent } from '../services/metaHubClient';
+import { notifyRoles } from '../services/pushNotifications';
 
 const OUTBOUND_TYPES: IntegrationType[] = [
   IntegrationType.META_CAPI,
@@ -591,6 +592,15 @@ export async function recordLeadCreated(
       });
     }
   }
+
+  void notifyRoles({
+    roles: ['ADMIN', 'CALL_CENTER', 'SALES'],
+    excludeUserId: changedById || null,
+    type: 'NEW_LEAD',
+    title: 'Yeni Aday (Lead)',
+    body: `${lead.name} · ${lead.phone}`,
+    data: { screen: 'lead', leadId: lead.id },
+  });
 }
 
 export async function changeLeadStatus(params: {

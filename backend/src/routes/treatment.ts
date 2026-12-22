@@ -3,6 +3,7 @@ import { asyncHandler } from '../middleware/asyncHandler';
 import { authMiddleware, roleGuard, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
 import { changePatientLeadStatuses } from '../lib/tracking';
+import { notifyRoles } from '../services/pushNotifications';
 import { z } from 'zod';
 
 const router = Router();
@@ -305,6 +306,14 @@ router.patch(
       planId: plan.id,
       value: Math.max(0, Number(plan.totalPrice) - Number(plan.discount)),
     });
+    void notifyRoles({
+      roles: ['ADMIN', 'BANKO'],
+      excludeUserId: req.user!.id,
+      type: 'PLAN_APPROVED',
+      title: 'Tedavi Planı Onaylandı',
+      body: `${plan.patient.name} ${plan.patient.surname} · ${Math.max(0, Number(plan.totalPrice) - Number(plan.discount)).toLocaleString('tr-TR')} ${plan.currency}`,
+      data: { screen: 'patient', patientId: plan.patientId, planId: plan.id },
+    });
     res.json({ success: true, data: plan });
   })
 );
@@ -330,6 +339,14 @@ router.patch(
         note: 'Tedavi planÄ± onaylandÄ±',
         planId: plan.id,
         value: Math.max(0, Number(plan.totalPrice) - Number(plan.discount)),
+      });
+      void notifyRoles({
+        roles: ['ADMIN', 'BANKO'],
+        excludeUserId: req.user!.id,
+        type: 'PLAN_APPROVED',
+        title: 'Tedavi Planı Onaylandı',
+        body: `${plan.patient.name} ${plan.patient.surname} · ${Math.max(0, Number(plan.totalPrice) - Number(plan.discount)).toLocaleString('tr-TR')} ${plan.currency}`,
+        data: { screen: 'patient', patientId: plan.patientId, planId: plan.id },
       });
     }
     res.json({ success: true, data: plan });

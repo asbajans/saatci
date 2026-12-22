@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import { Badge, Button, Card, Field, Input, LoadingText } from '../../components/ui';
+import { Badge, Button, Card, Field, Input, LoadingText, Modal } from '../../components/ui';
 import { apiError, dateOnly } from '../../lib/format';
 import { LicenseState } from '../../types';
 
@@ -16,6 +16,7 @@ const MODULE_LABELS: Record<keyof LicenseState['entitlements'], string> = {
   aiAnalysis: 'AI Konuşma Yorumlama',
   pbxIntegration: 'Santral Entegrasyonu',
   voiceAiAgent: 'Sesli AI Asistan',
+  mobileApp: 'Mobil Uygulama',
 };
 
 const STATUS_LABEL: Record<string, { text: string; tone: 'green' | 'amber' | 'red' | 'slate' }> = {
@@ -32,6 +33,7 @@ export const LicenseTab: React.FC = () => {
   const [clientName, setClientName] = useState('');
   const [clientKey, setClientKey] = useState('');
   const [saving, setSaving] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
 
   const licenseQuery = useQuery({
@@ -139,7 +141,31 @@ export const LicenseTab: React.FC = () => {
 
       {lic.configured && (
         <Card className="p-6">
-          <h3 className="text-sm font-semibold text-slate-900">Paketinizdeki Modüller</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-slate-900">Paketinizdeki Modüller</h3>
+            {lic.clinicCode && (
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-slate-500">Mobil Klinik Kodu:</span>
+                <code className="rounded bg-blue-50 px-2 py-0.5 font-mono font-semibold text-blue-700">
+                  {lic.clinicCode}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard?.writeText(lic.clinicCode || '')}
+                  className="rounded border border-slate-200 px-2 py-0.5 text-slate-600 hover:bg-slate-50"
+                >
+                  Kopyala
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrOpen(true)}
+                  className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-medium text-blue-700 hover:bg-blue-100"
+                >
+                  QR Göster
+                </button>
+              </div>
+            )}
+          </div>
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
             {(Object.keys(MODULE_LABELS) as Array<keyof LicenseState['entitlements']>).map((key) => (
               <div
@@ -154,6 +180,31 @@ export const LicenseTab: React.FC = () => {
             ))}
           </div>
         </Card>
+      )}
+      {lic.clinicCode && (
+        <Modal
+          open={qrOpen}
+          onClose={() => setQrOpen(false)}
+          title="Mobil Uygulama Klinik QR Kodu"
+          footer={<Button onClick={() => setQrOpen(false)}>Kapat</Button>}
+        >
+          <div className="text-center space-y-3">
+            <p className="text-xs text-slate-500">
+              Okliva mobil uygulamasında &quot;QR Kod Okut&quot; seçeneğiyle bu kodu tarayarak kliniğinize hızlıca bağlanabilirsiniz.
+            </p>
+            <img
+              src={`${lic.apiBaseUrl}/licenses/clinic-qr?code=${encodeURIComponent(lic.clinicCode)}`}
+              alt={`Klinik QR ${lic.clinicCode}`}
+              className="mx-auto h-60 w-60 rounded-xl border border-slate-200 bg-white p-2"
+            />
+            <div className="inline-block rounded-lg bg-slate-100 px-4 py-1.5 font-mono text-base font-bold tracking-widest text-slate-900">
+              {lic.clinicCode}
+            </div>
+            <div className="text-[11px] text-slate-500 break-all">
+              okliva://clinic/{lic.clinicCode}
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
   );

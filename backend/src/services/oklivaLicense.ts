@@ -12,7 +12,8 @@ export type LicenseFeature =
   | 'aiTranscript'
   | 'aiAnalysis'
   | 'pbxIntegration'
-  | 'voiceAiAgent';
+  | 'voiceAiAgent'
+  | 'mobileApp';
 
 export type UsageMetric =
   | 'AI_TOKENS'
@@ -48,6 +49,7 @@ const DEFAULT_ENTITLEMENTS: LicenseEntitlements = {
   aiAnalysis: true,
   pbxIntegration: true,
   voiceAiAgent: true,
+  mobileApp: true,
 };
 
 const DEFAULT_QUOTAS: LicenseQuotas = {
@@ -72,6 +74,7 @@ export type LicenseRuntimeState = {
   panelUrl: string;
   apiBaseUrl: string;
   clientKeyHint: string | null;
+  clinicCode: string | null;
   clientName: string | null;
   planCode: string | null;
   planName: string | null;
@@ -267,6 +270,7 @@ export async function getLicenseState(forceRefresh = false): Promise<LicenseRunt
     panelUrl: row.panelUrl || 'https://okliva.com.tr/panel',
     apiBaseUrl: row.apiBaseUrl || 'https://okliva.com.tr/api/v1',
     clientKeyHint: row.clientKeyHint || null,
+    clinicCode: row.clinicCode || null,
     clientName: row.clientName || null,
     planCode: row.planCode || null,
     planName: row.planName || null,
@@ -419,6 +423,7 @@ export async function verifyLicenseWithOkliva(): Promise<LicenseRuntimeState> {
         where: { id: row.id },
         data: {
           status: String(data.status || 'ACTIVE').toUpperCase(),
+          clinicCode: data.clinicCode ? String(data.clinicCode).trim().toUpperCase() : row.clinicCode,
           clientName: data.clientName ? String(data.clientName) : row.clientName,
           planCode: data.planCode ? String(data.planCode) : row.planCode,
           planName: data.planName ? String(data.planName) : row.planName,

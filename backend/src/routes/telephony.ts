@@ -7,6 +7,7 @@ import { prisma } from '../lib/prisma';
 import { asteriskAmi, ingestPbxEvent } from '../services/pbxService';
 import { analyzeCallWithAi, resolveAiConfig, transcribeCallAudio } from '../services/aiAgent';
 import { getLicenseState } from '../services/oklivaLicense';
+import { decryptConfig, encryptConfig } from '../lib/secrets';
 
 const router = Router();
 
@@ -300,6 +301,202 @@ router.post(
     asteriskAmi.stop();
     await asteriskAmi.start();
     res.json({ success: true, data: asteriskAmi.getStatus() });
+  })
+);
+
+// ==========================================
+// VoIP / SIP Softphone Config Endpoints
+// ==========================================
+
+async function resolveDefaultSipSettings() {
+  const integration = await prisma.integration.findFirst({
+    where: { type: 'PBX_ASTERISK' as any, isActive: true },
+    orderBy: { createdAt: 'desc' },
+  });
+  const cfg = integration ? decryptConfig(integration.config) : {};
+  const wssUrl = String(cfg.wsServerUrl || process.env.PBX_WS_SERVER_URL || '').trim() || null;
+  const sipDomain = String(cfg.sipDomain || cfg.host || cfg.amiHost || process.env.ASTERISK_AMI_HOST || '').trim() || null;
+  const iceServers = Array.isArray(cfg.iceServers)
+    ? cfg.iceServers
+    : [{ urls: 'stun:stun.l.google.com:19302' }];
+  return { wssUrl, sipDomain, iceServers };
+}
+
+router.get(
+  '/sip-config',
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const [account, defaults] = await Promise.all([
+      prisma.userSipAccount.findUnique({ where: { userId: req.user!.id } }),
+      resolveDefaultSipSettings(),
+    ]);
+    const amiStatus = asteriskAmi.getStatus();
+
+    if (!account || !account.isActive) {
+      return res.json({
+        success: true,
+        data: {
+          configured: false,
+          sipExtension: null,
+          sipUsername: null,
+          sipPassword: null,
+          sipDomain: defaults.sipDomain,
+          wssUrl: defaults.wssUrl,
+          displayName: null,
+          iceServers: defaults.iceServers,
+          fallbackClickToCall: Boolean(amiStatus.connected),
+        },
+      });
+    }
+
+    let sipPassword: string | null = null;
+    if (account.sipPasswordEnc) {
+      try {
+        const decrypted = decryptConfig({ __encrypted: account.sipPasswordEnc });
+        sipPassword = String(decrypted.password || '').trim() || null;
+      } catch {
+        sipPassword = null;
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        configured: Boolean(account.sipExtension && (account.wssUrl || defaults.wssUrl)),
+        sipExtension: account.sipExtension,
+        sipUsername: account.sipUsername || account.sipExtension,
+        sipPassword,
+        sipDomain: account.sipDomain || defaults.sipDomain,
+        wssUrl: account.wssUrl || defaults.wssUrl,
+        displayName: account.displayName || account.sipExtension,
+        iceServers: Array.isArray(account.iceServers) ? account.iceServers : defaults.iceServers,
+        fallbackClickToCall: Boolean(amiStatus.connected),
+      },
+    });
+  })
+);
+
+router.get(
+  '/users/sip',
+  roleGuard('ADMIN'),
+  asyncHandler(async (_req: AuthRequest, res: Response) => {
+    const users = await prisma.user.findMany({
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        sipAccount: {
+          select: {
+            id: true,
+            sipExtension: true,
+            sipUsername: true,
+            sipDomain: true,
+            wssUrl: true,
+            displayName: true,
+            iceServers: true,
+            isActive: true,
+            sipPasswordEnc: true,
+            updatedAt: true,
+          },
+        },
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    res.json({
+      success: true,
+      data: users.map((u) => ({
+        userId: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        sip: u.sipAccount
+          ? {
+              id: u.sipAccount.id,
+              sipExtension: u.sipAccount.sipExtension,
+              sipUsername: u.sipAccount.sipUsername,
+              sipDomain: u.sipAccount.sipDomain,
+              wssUrl: u.sipAccount.wssUrl,
+              displayName: u.sipAccount.displayName,
+              iceServers: u.sipAccount.iceServers,
+              isActive: u.sipAccount.isActive,
+              hasPassword: Boolean(u.sipAccount.sipPasswordEnc),
+              updatedAt: u.sipAccount.updatedAt,
+            }
+          : null,
+      })),
+    });
+  })
+);
+
+router.put(
+  '/users/:userId/sip',
+  roleGuard('ADMIN'),
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const targetUser = await prisma.user.findUnique({ where: { id: req.params.userId }, select: { id: true, name: true } });
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: 'Kullanıcı bulunamadı' });
+    }
+
+    const data = z
+      .object({
+        sipExtension: z.string().trim().min(1).max(40),
+        sipUsername: z.string().trim().max(80).nullable().optional(),
+        sipPassword: z.string().max(200).nullable().optional(),
+        sipDomain: z.string().trim().max(200).nullable().optional(),
+        wssUrl: z.string().trim().max(300).nullable().optional(),
+        displayName: z.string().trim().max(120).nullable().optional(),
+        iceServers: z.any().optional(),
+        isActive: z.boolean().optional(),
+      })
+      .parse(req.body);
+
+    const existing = await prisma.userSipAccount.findUnique({ where: { userId: targetUser.id } });
+    const nextPasswordEnc =
+      data.sipPassword !== undefined
+        ? data.sipPassword
+          ? encryptConfig({ password: data.sipPassword }).__encrypted
+          : null
+        : existing?.sipPasswordEnc ?? null;
+
+    const saved = await prisma.userSipAccount.upsert({
+      where: { userId: targetUser.id },
+      create: {
+        userId: targetUser.id,
+        sipExtension: data.sipExtension,
+        sipUsername: data.sipUsername || data.sipExtension,
+        sipPasswordEnc: nextPasswordEnc,
+        sipDomain: data.sipDomain || null,
+        wssUrl: data.wssUrl || null,
+        displayName: data.displayName || targetUser.name,
+        iceServers: data.iceServers ?? undefined,
+        isActive: data.isActive ?? true,
+      },
+      update: {
+        sipExtension: data.sipExtension,
+        ...(data.sipUsername !== undefined ? { sipUsername: data.sipUsername || null } : {}),
+        ...(data.sipPassword !== undefined ? { sipPasswordEnc: nextPasswordEnc } : {}),
+        ...(data.sipDomain !== undefined ? { sipDomain: data.sipDomain || null } : {}),
+        ...(data.wssUrl !== undefined ? { wssUrl: data.wssUrl || null } : {}),
+        ...(data.displayName !== undefined ? { displayName: data.displayName || null } : {}),
+        ...(data.iceServers !== undefined ? { iceServers: data.iceServers ?? null } : {}),
+        ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+      },
+      select: {
+        id: true,
+        userId: true,
+        sipExtension: true,
+        sipUsername: true,
+        sipDomain: true,
+        wssUrl: true,
+        displayName: true,
+        iceServers: true,
+        isActive: true,
+        updatedAt: true,
+      },
+    });
+
+    res.json({ success: true, data: { ...saved, hasPassword: Boolean(nextPasswordEnc) } });
   })
 );
 

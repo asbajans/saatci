@@ -13,6 +13,7 @@ import { decryptConfig } from './secrets';
 import { GraphApiError, graphRequest } from './graph';
 import { recordLeadCreated } from './tracking';
 import { scheduleDebouncedAutoReply } from '../services/aiAgent';
+import { notifyRoles, notifyUsers } from '../services/pushNotifications';
 
 export const MESSAGING_CHANNEL_LABELS: Record<MessagingChannelType, string> = {
   WHATSAPP: 'WhatsApp',
@@ -584,6 +585,25 @@ export async function ingestMessage(input: IngestMessageInput): Promise<IngestRe
 
   if (direction === 'INBOUND') {
     void scheduleDebouncedAutoReply(conversation.id);
+    const channelLabel = MESSAGING_CHANNEL_LABELS[channel.type] || channel.type;
+    const notifData = { screen: 'chat', conversationId: conversation.id, channelType: channel.type };
+    if (conversation.assignedToId) {
+      void notifyUsers({
+        userIds: [conversation.assignedToId],
+        type: 'INBOUND_MESSAGE',
+        title: `Yeni ${channelLabel} Mesajı`,
+        body: `${contact.name || senderId}: ${preview}`,
+        data: notifData,
+      });
+    } else {
+      void notifyRoles({
+        roles: ['ADMIN', 'CALL_CENTER', 'SALES'],
+        type: 'INBOUND_MESSAGE',
+        title: `Yeni ${channelLabel} Mesajı`,
+        body: `${contact.name || senderId}: ${preview}`,
+        data: notifData,
+      });
+    }
   }
 
   return {

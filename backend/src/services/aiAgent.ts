@@ -3,6 +3,7 @@ import { assertFeatureAllowed, getOklivaClientCredentials, recordUsage } from '.
 import { dispatchChannelMessage } from './channelProviders';
 import { getAutomationSettings } from './metaHubClient';
 import { recordLeadCreated } from '../lib/tracking';
+import { notifyRoles, notifyUsers } from './pushNotifications';
 
 const INJECTION_PATTERNS = [
   /ignore\s+(previous|above|all)\s+(instructions|prompts?|directions)/i,
@@ -429,16 +430,36 @@ export async function generateConversationAiReply(params: {
     }
 
     if (handoffToHuman) {
+      const reason = handoffReason || 'Temsilci incelemesi önerildi';
       await prisma.conversation
         .update({
           where: { id: conversation.id },
           data: {
             needsHumanAttention: true,
-            aiHandoffReason: handoffReason || 'Temsilci incelemesi önerildi',
+            aiHandoffReason: reason,
             status: 'PENDING',
           },
         })
         .catch(() => {});
+
+      const notifData = { screen: 'chat', conversationId: conversation.id, handoff: true };
+      if (conversation.assignedToId) {
+        void notifyUsers({
+          userIds: [conversation.assignedToId],
+          type: 'AI_HANDOFF',
+          title: 'AI Temsilci Devri Gerekli',
+          body: reason,
+          data: notifData,
+        });
+      } else {
+        void notifyRoles({
+          roles: ['ADMIN', 'CALL_CENTER', 'SALES'],
+          type: 'AI_HANDOFF',
+          title: 'AI Temsilci Devri Gerekli',
+          body: reason,
+          data: notifData,
+        });
+      }
     }
   }
 

@@ -4,6 +4,7 @@ import { authMiddleware, roleGuard, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
 import { nextHastaNo, nextProtokolNo, nextRandevuNo } from '../lib/serial';
 import { changeLeadStatus, recordLeadCreated } from '../lib/tracking';
+import { notifyUsers } from '../services/pushNotifications';
 import { z } from 'zod';
 
 const router = Router();
@@ -222,6 +223,20 @@ router.post(
       });
     }
 
+    const assignedUserId = visit.appointment?.user?.id;
+    if (assignedUserId && assignedUserId !== req.user!.id) {
+      const who = visit.patient
+        ? `${visit.patient.name} ${visit.patient.surname}`.trim()
+        : visit.lead?.name || 'Hasta';
+      void notifyUsers({
+        userIds: [assignedUserId],
+        type: 'PATIENT_ARRIVED',
+        title: 'Hasta Kliniğe Geldi',
+        body: `${who} · Protokol: ${visit.protokolNo}`,
+        data: { screen: 'today', visitId: visit.id, patientId: visit.patientId || undefined },
+      });
+    }
+
     res.status(201).json({ success: true, data: visit });
   })
 );
@@ -324,6 +339,19 @@ router.post(
 
       await recordLeadCreated(result.lead, req.user!.id);
 
+      if (data.userId && data.userId !== req.user!.id) {
+        const who = result.visit.patient
+          ? `${result.visit.patient.name} ${result.visit.patient.surname}`.trim()
+          : 'Yeni Hasta';
+        void notifyUsers({
+          userIds: [data.userId],
+          type: 'PATIENT_ARRIVED',
+          title: 'Kapıdan Gelen Hasta',
+          body: `${who} · Protokol: ${result.visit.protokolNo}`,
+          data: { screen: 'today', visitId: result.visit.id, patientId: result.visit.patientId || undefined },
+        });
+      }
+
       return res.status(201).json({ success: true, data: result.visit });
     }
 
@@ -405,6 +433,20 @@ router.post(
         note: `Klinik gelişi oluşturuldu (${visit.protokolNo})`,
         appointmentId: visit.appointmentId,
         payload: { protokolNo: visit.protokolNo },
+      });
+    }
+
+    const assignedUserId = visit.appointment?.user?.id;
+    if (assignedUserId && assignedUserId !== req.user!.id) {
+      const who = visit.patient
+        ? `${visit.patient.name} ${visit.patient.surname}`.trim()
+        : visit.lead?.name || 'Hasta';
+      void notifyUsers({
+        userIds: [assignedUserId],
+        type: 'PATIENT_ARRIVED',
+        title: 'Hasta Kliniğe Geldi',
+        body: `${who} · Protokol: ${visit.protokolNo}`,
+        data: { screen: 'today', visitId: visit.id, patientId: visit.patientId || undefined },
       });
     }
 

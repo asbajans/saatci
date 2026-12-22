@@ -29,5 +29,6 @@ export function useEntitlements() {
     aiAnalysis: active && (data?.entitlements?.aiAnalysis ?? true),
     pbxIntegration: active && (data?.entitlements?.pbxIntegration ?? true),
     voiceAiAgent: active && (data?.entitlements?.voiceAiAgent ?? true),
+    mobileApp: active && (data?.entitlements?.mobileApp ?? true),
   };
 }

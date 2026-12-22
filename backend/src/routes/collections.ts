@@ -4,6 +4,7 @@ import { authMiddleware, roleGuard, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
 import { Prisma } from '@prisma/client';
 import { changePatientLeadStatuses, logConversionEvent } from '../lib/tracking';
+import { notifyRoles, notifyUsers } from '../services/pushNotifications';
 import { z } from 'zod';
 
 const router = Router();
@@ -199,7 +200,7 @@ router.post(
     const paidInvoice = data.invoiceId
       ? await prisma.invoice.findUnique({
           where: { id: data.invoiceId },
-          include: { plan: { select: { id: true, patientId: true, campaignId: true } } },
+          include: { plan: { select: { id: true, patientId: true, doctorId: true, campaignId: true } } },
         })
       : null;
 
@@ -221,6 +222,31 @@ router.post(
         invoiceId: data.invoiceId || null,
         value: data.amount,
         payload: { methodId: data.methodId, invoiceStatus: paidInvoice?.status || null },
+      });
+    }
+
+    const who = result.patient ? `${result.patient.name} ${result.patient.surname}`.trim() : 'Hasta';
+    const notifData = {
+      screen: 'payments',
+      collectionId: result.id,
+      patientId: result.patientId || undefined,
+      invoiceId: data.invoiceId || undefined,
+    };
+    void notifyRoles({
+      roles: ['ADMIN'],
+      excludeUserId: req.user!.id,
+      type: 'PAYMENT_RECEIVED',
+      title: 'Yeni Tahsilat Alındı',
+      body: `${who} · ${Number(data.amount).toLocaleString('tr-TR')} TL (${method.name})`,
+      data: notifData,
+    });
+    if (paidInvoice?.plan?.doctorId && paidInvoice.plan.doctorId !== req.user!.id) {
+      void notifyUsers({
+        userIds: [paidInvoice.plan.doctorId],
+        type: 'PAYMENT_RECEIVED',
+        title: 'Hastanızdan Ödeme Alındı',
+        body: `${who} · ${Number(data.amount).toLocaleString('tr-TR')} TL`,
+        data: notifData,
       });
     }
 
@@ -344,6 +370,13 @@ router.post(
         note: data.note,
       },
       include: handoverInclude,
+    });
+    void notifyUsers({
+      userIds: [data.toUserId],
+      type: 'CASH_HANDOVER',
+      title: 'Kasa Teslimi Onayı Bekliyor',
+      body: `${handover.fromUser.name} · ${Number(data.amount).toLocaleString('tr-TR')} TL`,
+      data: { screen: 'payments', handoverId: handover.id },
     });
     res.status(201).json({ success: true, data: handover });
   })

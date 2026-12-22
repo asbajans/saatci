@@ -1,9 +1,10 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { ROUTES } from '../../lib/constants';
 import { useMessagingEnabled } from '../../lib/messaging';
-import { useEntitlements } from '../../lib/license';
+import { useEntitlements, useLicense } from '../../lib/license';
+import { MobileAppQrModal } from './MobileAppQrModal';
 
 type NavItem = { label: string; path: string; icon: string };
 
@@ -67,6 +68,8 @@ export const Sidebar: React.FC<{ user: any; open?: boolean; onClose?: () => void
   const navigate = useNavigate();
   const messagingEnabled = useMessagingEnabled();
   const entitlements = useEntitlements();
+  const { data: license } = useLicense();
+  const [qrOpen, setQrOpen] = useState(false);
 
   const routes = useMemo(() => {
     const rawBase = common[user.role] || common.ADMIN;
@@ -105,7 +108,26 @@ export const Sidebar: React.FC<{ user: any; open?: boolean; onClose?: () => void
           </NavLink>
         ))}
       </nav>
-      <div className="p-4 border-t border-slate-200">
+      <div className="p-4 border-t border-slate-200 space-y-2">
+        {entitlements.mobileApp && (
+          <button
+            type="button"
+            onClick={() => setQrOpen(true)}
+            className="w-full rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-left hover:bg-blue-100 transition"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-blue-800">📱 Mobil Uygulama</div>
+                <div className="text-[11px] text-blue-600 truncate">
+                  {license?.clinicCode ? `Kod: ${license.clinicCode}` : 'QR Kodu Görüntüle'}
+                </div>
+              </div>
+              <span className="shrink-0 rounded-md bg-white px-1.5 py-0.5 text-[10px] font-bold text-blue-700 border border-blue-200">
+                QR
+              </span>
+            </div>
+          </button>
+        )}
         <button
           onClick={() => {
             logout();
@@ -138,6 +160,7 @@ export const Sidebar: React.FC<{ user: any; open?: boolean; onClose?: () => void
     <>
       {desktop}
       {mobile}
+      <MobileAppQrModal open={qrOpen} onClose={() => setQrOpen(false)} userRole={user?.role} />
     </>
   );
 };

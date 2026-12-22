@@ -230,6 +230,9 @@ model User {
     assignedConversations Conversation[]   @relation("ConversationAssignee")
     sentMessages        Message[]          @relation("MessageSender")
     handledCalls        CallLog[]          @relation("CallHandler")
+    devices             UserDevice[]
+    notifications       Notification[]
+    sipAccount          UserSipAccount?
 }
 
 model DentistProfile {
@@ -1344,6 +1347,7 @@ model LicenseConfig {
   apiBaseUrl     String    @default("https://okliva.com.tr/api/v1")
   clientKeyEnc   String?
   clientKeyHint  String?
+  clinicCode     String?
   clientName     String?
   planCode       String?
   planName       String?
@@ -1412,4 +1416,58 @@ model AdRecommendation {
 
   @@index([status, createdAt])
   @@index([campaignExternalId])
+}
+
+model UserDevice {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @db.Uuid
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expoPushToken String?  @unique
+  apnsVoipToken String?
+  fcmToken      String?
+  platform      String   // ios | android | web
+  deviceName    String?
+  appVersion    String?
+  locale        String?  @default("tr")
+  isActive      Boolean  @default(true)
+  lastSeenAt    DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([userId, isActive])
+  @@index([apnsVoipToken])
+}
+
+model Notification {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String    // INBOUND_MESSAGE | AI_HANDOFF | NEW_LEAD | INCOMING_CALL | MISSED_CALL | PATIENT_ARRIVED | PLAN_APPROVED | PAYMENT_RECEIVED | CASH_HANDOVER | APPOINTMENT_REMINDER
+  title     String
+  body      String
+  data      Json?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
+  @@index([createdAt])
+}
+
+model UserSipAccount {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @unique @db.Uuid
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sipExtension   String
+  sipUsername    String?
+  sipPasswordEnc String?
+  sipDomain      String?
+  wssUrl         String?
+  displayName    String?
+  iceServers     Json?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([sipExtension])
+  @@index([isActive])
 }

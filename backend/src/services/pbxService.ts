@@ -5,6 +5,7 @@ import { decryptConfig } from '../lib/secrets';
 import { findPatientByPhone, lastTenDigits, normalizePhoneForCrm } from '../lib/messaging';
 import { assertFeatureAllowed, recordUsage } from './oklivaLicense';
 import { analyzeCallWithAi, transcribeCallAudio } from './aiAgent';
+import { notifyRoles } from './pushNotifications';
 
 export type AsteriskAmiConfig = {
   host: string;
@@ -157,6 +158,37 @@ export async function ingestPbxEvent(params: {
       rawPayload: (params.rawPayload as any) ?? undefined,
     },
   });
+
+  // Push notifications for inbound ringing & missed calls
+  if (!existing && call.direction === 'INBOUND' && call.status === 'RINGING') {
+    void notifyRoles({
+      roles: ['ADMIN', 'CALL_CENTER', 'SALES'],
+      type: 'INCOMING_CALL',
+      title: 'Gelen Çağrı',
+      body: `${from}${params.extension ? ` · Dahili ${params.extension}` : ''}`,
+      data: {
+        screen: 'call',
+        callId: call.id,
+        fromNumber: from,
+        patientId: call.patientId || undefined,
+        leadId: call.leadId || undefined,
+      },
+    });
+  } else if (call.status === 'MISSED' && existing?.status !== 'MISSED') {
+    void notifyRoles({
+      roles: ['ADMIN', 'CALL_CENTER', 'SALES'],
+      type: 'MISSED_CALL',
+      title: 'Cevapsız Çağrı',
+      body: `${from} cevapsız kaldı`,
+      data: {
+        screen: 'call',
+        callId: call.id,
+        fromNumber: from,
+        patientId: call.patientId || undefined,
+        leadId: call.leadId || undefined,
+      },
+    });
+  }
 
   // Meter PBX usage when call completes
   if (endedAt && !existing?.endedAt && computedDuration > 0) {

@@ -28,11 +28,14 @@ import messagingRoutes from './routes/messaging';
 import licenseRoutes from './routes/license';
 import telephonyRoutes from './routes/telephony';
 import metaHubRoutes from './routes/metaHub';
+import notificationRoutes from './routes/notifications';
+import mobileRoutes from './routes/mobile';
 import { auditMiddleware } from './middleware/audit';
 import { startMetaLeadSyncJob } from './lib/metaSyncJob';
 import { startMessageOutboxWorker } from './services/channelProviders';
 import { startOklivaSyncJob } from './services/oklivaLicense';
 import { startPbxListeners } from './services/pbxService';
+import { startAppointmentReminderJob } from './services/pushNotifications';
 
 dotenv.config();
 
@@ -108,6 +111,8 @@ app.use('/api/messaging', messagingRoutes);
 app.use('/api/license', licenseRoutes);
 app.use('/api/telephony', telephonyRoutes);
 app.use('/api/meta-hub', metaHubRoutes);
+app.use('/api/notifications', notificationRoutes);
+app.use('/api/mobile', mobileRoutes);
 app.use('/api/public/forms', publicFormsRouter);
 
 app.use(errorHandler);
@@ -123,6 +128,7 @@ async function start() {
     startMetaLeadSyncJob();
     startMessageOutboxWorker();
     startOklivaSyncJob();
+    startAppointmentReminderJob();
     void startPbxListeners();
   });
 }
