@@ -1,12 +1,15 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
+
+type DbClient = Prisma.TransactionClient | typeof prisma;
 
 function currentYear() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date()).slice(0, 4);
 }
 
-export async function nextHastaNo(): Promise<string> {
+export async function nextHastaNo(db: DbClient = prisma): Promise<string> {
   const prefix = `H-${currentYear()}-`;
-  const last = await prisma.patient.findFirst({
+  const last = await db.patient.findFirst({
     where: { hastaNo: { startsWith: prefix } },
     orderBy: { hastaNo: 'desc' },
     select: { hastaNo: true },
@@ -15,9 +18,9 @@ export async function nextHastaNo(): Promise<string> {
   return `${prefix}${String(lastNum + 1).padStart(4, '0')}`;
 }
 
-export async function nextRandevuNo(): Promise<string> {
+export async function nextRandevuNo(db: DbClient = prisma): Promise<string> {
   const prefix = `R-${currentYear()}-`;
-  const last = await prisma.appointment.findFirst({
+  const last = await db.appointment.findFirst({
     where: { randevuNo: { startsWith: prefix } },
     orderBy: { randevuNo: 'desc' },
     select: { randevuNo: true },
@@ -26,9 +29,9 @@ export async function nextRandevuNo(): Promise<string> {
   return `${prefix}${String(lastNum + 1).padStart(5, '0')}`;
 }
 
-export async function nextProtokolNo(): Promise<string> {
+export async function nextProtokolNo(db: DbClient = prisma): Promise<string> {
   const prefix = `P-${currentYear()}-`;
-  const last = await prisma.patientVisit.findFirst({
+  const last = await db.patientVisit.findFirst({
     where: { protokolNo: { startsWith: prefix } },
     orderBy: { protokolNo: 'desc' },
     select: { protokolNo: true },

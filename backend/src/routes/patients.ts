@@ -112,6 +112,7 @@ router.get(
             items: true,
             invoices: true,
             createdBy: { select: { id: true, name: true, role: true } },
+            doctor: { select: { id: true, name: true, role: true } },
             campaign: { select: { id: true, name: true } },
           },
           orderBy: { createdAt: 'desc' },
@@ -175,7 +176,7 @@ router.post(
 
 router.put(
   '/:id',
-  roleGuard('ADMIN', 'CALL_CENTER', 'SALES', 'DENTIST'),
+  roleGuard('ADMIN', 'CALL_CENTER', 'SALES', 'BANKO', 'DENTIST'),
   asyncHandler(async (req: Request, res: Response) => {
     const data = patientSchema.partial().parse(req.body);
     const patient = await prisma.patient.update({

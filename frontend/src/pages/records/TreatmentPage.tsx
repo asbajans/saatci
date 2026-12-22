@@ -49,13 +49,22 @@ export const TreatmentPage: React.FC = () => {
   const [items, setItems] = useState<ItemForm[]>([newItem()]);
   const [discount, setDiscount] = useState('');
   const [paymentNote, setPaymentNote] = useState('');
+  const [doctorFilter, setDoctorFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
 
-
-  const canManage = ['ADMIN', 'SALES', 'DENTIST'].includes(user?.role || '');
+  const canManage = ['ADMIN', 'SALES', 'DENTIST', 'BANKO'].includes(user?.role || '');
 
   const { data: plans = [], isLoading } = useQuery({
-    queryKey: ['treatment-plans'],
-    queryFn: async () => (await api.get('/treatment')).data.data as any[],
+    queryKey: ['treatment-plans', { doctorFilter, statusFilter }],
+    queryFn: async () =>
+      (
+        await api.get('/treatment', {
+          params: {
+            ...(doctorFilter ? { doctorId: doctorFilter } : {}),
+            ...(statusFilter ? { status: statusFilter } : {}),
+          },
+        })
+      ).data.data as any[],
   });
 
   const { data: services = [] } = useQuery({
@@ -132,18 +141,17 @@ export const TreatmentPage: React.FC = () => {
     setTariffId(plan.tariffId || '');
     setDiscount(plan.discount !== null && plan.discount !== undefined ? String(plan.discount) : '');
     setPaymentNote(plan.paymentPlan?.note || '');
-    setItems(
-      (plan.items || []).map((item: any) => ({
-        toothNo: item.toothNo || '',
-        serviceId: item.serviceId || '',
-        tariffItemId: item.tariffItemId || '',
-        code: item.code || '',
-        treatment: item.treatment || '',
-        price: String(item.price ?? ''),
-        quantity: item.quantity || 1,
-        vatRate: item.vatRate !== null && item.vatRate !== undefined ? String(item.vatRate) : '',
-      }))
-    );
+    const nextItems = (plan.items || []).map((item: any) => ({
+      toothNo: item.toothNo || '',
+      serviceId: item.serviceId || '',
+      tariffItemId: item.tariffItemId || '',
+      code: item.code || '',
+      treatment: item.treatment || '',
+      price: String(item.price ?? ''),
+      quantity: item.quantity || 1,
+      vatRate: item.vatRate !== null && item.vatRate !== undefined ? String(item.vatRate) : '',
+    }));
+    setItems(nextItems.length > 0 ? nextItems : [newItem()]);
     setCreateOpen(true);
   };
 
@@ -243,13 +251,32 @@ export const TreatmentPage: React.FC = () => {
         action={canManage ? <Button onClick={openCreate}>+ Yeni Tedavi Planı</Button> : undefined}
       />
 
+      <Card className="p-4 flex flex-wrap gap-3">
+        <Select value={doctorFilter} onChange={(e) => setDoctorFilter(e.target.value)} className="max-w-[220px]">
+          <option value="">Tüm Doktorlar</option>
+          {doctors.map((d: any) => (
+            <option key={d.id} value={d.id}>
+              {d.name}
+            </option>
+          ))}
+        </Select>
+        <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="max-w-[180px]">
+          <option value="">Tüm Durumlar</option>
+          {Object.entries(PLAN_STATUS_LABEL).map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </Select>
+      </Card>
+
       <Card>
         {isLoading ? (
           <LoadingText />
         ) : plans.length === 0 ? (
           <Empty title="Tedavi planı bulunamadı" />
         ) : (
-          <Table head={['Hasta', 'Kanal', 'Satışı Yapan', 'Durum', 'Toplam', 'Kalem', 'Tarih', 'İşlem']}>
+          <Table head={['Hasta', 'Doktor', 'Kanal', 'Satışı Yapan', 'Durum', 'Toplam', 'Kalem', 'Tarih', 'İşlem']}>
             {plans.map((plan: any) => (
               <tr key={plan.id} className="hover:bg-slate-50">
                 <td className="px-4 py-3">
@@ -260,6 +287,7 @@ export const TreatmentPage: React.FC = () => {
                     <p className="text-xs text-slate-400">{plan.patient?.hastaNo}</p>
                   </button>
                 </td>
+                <td className="px-4 py-3 text-slate-700">{plan.doctor?.name || '-'}</td>
                 <td className="px-4 py-3">
                   <p className="text-slate-700">{plan.channel || 'Bilinmiyor'}</p>
                   <p className="text-xs text-slate-400">{plan.campaign?.name || '-'}</p>
@@ -533,6 +561,7 @@ export const TreatmentPage: React.FC = () => {
               )}
             </div>
             <div className="flex flex-wrap gap-4 text-sm text-slate-500">
+              <span>Doktor: <strong className="text-slate-700">{detail.doctor?.name || '-'}</strong></span>
               <span>Kanal: <strong className="text-slate-700">{detail.channel || 'Bilinmiyor'}</strong></span>
               <span>Kampanya: <strong className="text-slate-700">{detail.campaign?.name || '-'}</strong></span>
               <span>Satışı Yapan: <strong className="text-slate-700">{detail.createdBy?.name || '-'}</strong></span>

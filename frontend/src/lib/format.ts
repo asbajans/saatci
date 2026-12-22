@@ -126,7 +126,7 @@ export const ROLE_LABEL: Record<string, string> = {
   BANKO: 'Banko',
 };
 
-export const SOURCES = ['Instagram', 'Facebook', 'WhatsApp', 'Google', 'Web', 'Referans', 'Diğer'];
+export const SOURCES = ['Instagram', 'Facebook', 'WhatsApp', 'Google', 'Web', 'Referans', 'Kapıdan Gelen', 'Diğer'];
 
 export type Tone = 'green' | 'blue' | 'amber' | 'red' | 'slate' | 'violet';
 

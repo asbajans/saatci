@@ -104,10 +104,10 @@ export const PatientsPage: React.FC = () => {
   const [apptDetail, setApptDetail] = useState<any>(null);
   const [planDetail, setPlanDetail] = useState<any>(null);
 
-  const canCreate = ['ADMIN', 'CALL_CENTER', 'SALES'].includes(user?.role || '');
-  const canEdit = ['ADMIN', 'CALL_CENTER', 'SALES', 'DENTIST'].includes(user?.role || '');
+  const canCreate = ['ADMIN', 'CALL_CENTER', 'SALES', 'BANKO', 'DENTIST'].includes(user?.role || '');
+  const canEdit = ['ADMIN', 'CALL_CENTER', 'SALES', 'BANKO', 'DENTIST'].includes(user?.role || '');
   const canBook = ['ADMIN', 'CALL_CENTER', 'SALES', 'BANKO'].includes(user?.role || '');
-  const canPlan = ['ADMIN', 'SALES', 'DENTIST'].includes(user?.role || '');
+  const canPlan = ['ADMIN', 'SALES', 'DENTIST', 'BANKO'].includes(user?.role || '');
   const canMedical = ['ADMIN', 'DENTIST'].includes(user?.role || '');
 
   const { data: patients = [], isLoading } = useQuery({
@@ -771,6 +771,9 @@ export const PatientsPage: React.FC = () => {
                         <div className="flex items-center gap-2">
                           <Badge tone={statusTone(plan.status)}>{PLAN_STATUS_LABEL[plan.status]}</Badge>
                           <span className="text-sm font-semibold">{money(plan.totalPrice)}</span>
+                          {plan.doctor?.name && (
+                            <span className="text-xs text-slate-500">· Dr. {plan.doctor.name}</span>
+                          )}
                           {Number(plan.discount) > 0 && (
                             <span className="text-xs text-slate-400">indirim: {money(plan.discount)}</span>
                           )}
@@ -983,6 +986,9 @@ export const PatientsPage: React.FC = () => {
               <span className="text-xs text-slate-400">{dateOnly(planDetail.createdAt)}</span>
             </div>
             <div className="flex flex-wrap gap-4 text-sm text-slate-500">
+              <span>
+                Doktor: <strong className="text-slate-700">{planDetail.doctor?.name || '-'}</strong>
+              </span>
               <span>
                 Kanal: <strong className="text-slate-700">{planDetail.channel || 'Bilinmiyor'}</strong>
               </span>

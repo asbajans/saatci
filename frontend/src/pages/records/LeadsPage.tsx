@@ -316,6 +316,7 @@ export const LeadsPage: React.FC = () => {
     setDateTo('');
   };
 
+  const filterSources = Array.from(new Set([...SOURCES, ...sources].filter(Boolean)));
   const cardSources = Array.from(new Set([...SOURCES, ...sources, cardForm.source].filter(Boolean)));
 
   return (
@@ -348,7 +349,7 @@ export const LeadsPage: React.FC = () => {
           <Field label="Kaynak" className="w-full sm:w-[160px]">
             <Select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
               <option value="">Tüm Kaynaklar</option>
-              {sources.map((source) => (
+              {filterSources.map((source) => (
                 <option key={source} value={source}>
                   {source}
                 </option>

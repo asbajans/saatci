@@ -44,6 +44,12 @@ export const Banko: React.FC = () => {
         <Link to="/visits" className="px-4 py-2 bg-violet-600 text-white rounded-lg text-sm font-semibold hover:bg-violet-700">
           Geliş / Protokol İşlemleri
         </Link>
+        <Link to="/treatment" className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700">
+          Tedavi Planları
+        </Link>
+        <Link to="/patients" className="px-4 py-2 bg-white border border-slate-200 rounded-lg text-sm font-medium hover:border-blue-400">
+          Hastalar
+        </Link>
         <Link to="/invoices" className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-semibold hover:bg-blue-700">
           + Fatura / Ödeme İşlemleri
         </Link>

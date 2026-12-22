@@ -59,6 +59,7 @@ const statusEnum = z.enum(['DRAFT', 'APPROVED', 'IN_PROGRESS', 'COMPLETED']);
 const includeRelations = {
   patient: { select: { id: true, hastaNo: true, name: true, surname: true } },
   createdBy: { select: { id: true, name: true, role: true } },
+  doctor: { select: { id: true, name: true, role: true } },
   campaign: { select: { id: true, name: true, channel: true } },
   items: { orderBy: { stepOrder: 'asc' as const } },
   invoices: true,
@@ -91,7 +92,7 @@ router.get(
 
     const plans = await prisma.treatmentPlan.findMany({
       where,
-      include: { ...includeRelations, doctor: { select: { id: true, name: true, role: true } } },
+      include: includeRelations,
       orderBy: { createdAt: 'desc' },
     });
     res.json({ success: true, data: plans });
@@ -103,7 +104,7 @@ router.get(
   asyncHandler(async (req: Request, res: Response) => {
     const plans = await prisma.treatmentPlan.findMany({
       where: { patientId: req.params.patientId },
-      include: { ...includeRelations, doctor: { select: { id: true, name: true, role: true } } },
+      include: includeRelations,
       orderBy: { createdAt: 'desc' },
     });
     res.json({ success: true, data: plans });
@@ -115,7 +116,7 @@ router.get(
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const plan = await prisma.treatmentPlan.findUnique({
       where: { id: req.params.id },
-      include: { ...includeRelations, doctor: { select: { id: true, name: true, role: true } } },
+      include: includeRelations,
     });
     if (!plan) {
       return res.status(404).json({ success: false, message: 'Tedavi planÄ± bulunamadÄ±' });
@@ -134,7 +135,7 @@ router.get(
 
 router.post(
   '/',
-  roleGuard('ADMIN', 'SALES', 'DENTIST'),
+  roleGuard('ADMIN', 'SALES', 'DENTIST', 'BANKO'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const data = treatmentPlanSchema.parse(req.body);
     const resolved = await resolveChannel(data.patientId, data.channel, data.campaignId);
@@ -174,7 +175,7 @@ router.post(
           }),
         },
       },
-      include: { ...includeRelations, doctor: { select: { id: true, name: true, role: true } } },
+      include: includeRelations,
     });
     res.status(201).json({ success: true, data: plan });
   })
@@ -182,7 +183,7 @@ router.post(
 
 router.patch(
   '/:id',
-  roleGuard('ADMIN', 'SALES', 'DENTIST'),
+  roleGuard('ADMIN', 'SALES', 'DENTIST', 'BANKO'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const data = treatmentPlanUpdateSchema.parse(req.body);
     const existing = await prisma.treatmentPlan.findUnique({
@@ -247,7 +248,7 @@ router.patch(
               }
             : {}),
         },
-        include: { ...includeRelations, doctor: { select: { id: true, name: true, role: true } } },
+        include: includeRelations,
       });
     });
     res.json({ success: true, data: plan });
@@ -256,7 +257,7 @@ router.patch(
 
 router.delete(
   '/:id',
-  roleGuard('ADMIN', 'SALES', 'DENTIST'),
+  roleGuard('ADMIN', 'SALES', 'DENTIST', 'BANKO'),
   asyncHandler(async (req: Request, res: Response) => {
     const existing = await prisma.treatmentPlan.findUnique({
       where: { id: req.params.id },
@@ -278,7 +279,7 @@ router.delete(
 
 router.patch(
   '/:id/approve',
-  roleGuard('ADMIN', 'DENTIST', 'SALES'),
+  roleGuard('ADMIN', 'DENTIST', 'SALES', 'BANKO'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const plan = await prisma.treatmentPlan.update({
       where: { id: req.params.id },
@@ -299,7 +300,7 @@ router.patch(
 
 router.patch(
   '/:id/status',
-  roleGuard('ADMIN', 'DENTIST', 'SALES'),
+  roleGuard('ADMIN', 'DENTIST', 'SALES', 'BANKO'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const { status } = z.object({ status: statusEnum }).parse(req.body);
     const plan = await prisma.treatmentPlan.update({

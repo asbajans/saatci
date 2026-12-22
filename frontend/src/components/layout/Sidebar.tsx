@@ -55,6 +55,7 @@ const common: Record<string, NavItem[]> = {
     { label: 'Hastalar', path: ROUTES.PATIENTS, icon: '👥' },
     { label: 'Randevular', path: ROUTES.APPOINTMENTS, icon: '📅' },
     { label: 'Gelişler', path: ROUTES.VISITS, icon: '🪪' },
+    { label: 'Tedavi Planları', path: ROUTES.TREATMENT, icon: '📋' },
     { label: 'Faturalar', path: ROUTES.INVOICES, icon: '💳' },
     { label: 'Tahsilat / Kasa', path: ROUTES.COLLECTIONS, icon: '💰' },
     { label: 'Eğitici', path: ROUTES.TUTORIAL, icon: '🎓' },

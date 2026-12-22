@@ -41,7 +41,7 @@ export const Dashboard: React.FC = () => {
     { label: 'Randevular', path: '/appointments', roles: ['ADMIN', 'CALL_CENTER', 'SALES', 'DENTIST', 'BANKO'] },
     { label: 'Gelişler', path: '/visits', roles: ['ADMIN', 'CALL_CENTER', 'SALES', 'DENTIST', 'BANKO'] },
     { label: 'Leadler', path: '/leads', roles: ['ADMIN', 'CALL_CENTER', 'SALES'] },
-    { label: 'Tedavi Planları', path: '/treatment', roles: ['ADMIN', 'SALES', 'DENTIST'] },
+    { label: 'Tedavi Planları', path: '/treatment', roles: ['ADMIN', 'SALES', 'DENTIST', 'BANKO'] },
     { label: 'Faturalar', path: '/invoices', roles: ['ADMIN', 'BANKO'] },
     { label: 'Raporlar', path: '/reports', roles: ['ADMIN'] },
     { label: 'Kullanıcılar', path: '/users', roles: ['ADMIN'] },
