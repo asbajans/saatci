@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { useAppStore } from '../../store/appStore';
 import { Badge, Button, Card, Empty, Field, Input, LoadingText, Modal, PageHeader, Select, Table, Textarea } from '../../components/ui';
+import { WhatsAppSendModal, type WhatsAppSendTarget } from '../../components/WhatsAppSendModal';
 import {
   APPT_STATUS_LABEL,
   APPT_TYPE_LABEL,
@@ -103,12 +104,16 @@ export const PatientsPage: React.FC = () => {
   const [newApptForm, setNewApptForm] = useState(emptyAppointment);
   const [apptDetail, setApptDetail] = useState<any>(null);
   const [planDetail, setPlanDetail] = useState<any>(null);
+  const [dupCheck, setDupCheck] = useState<{ patients: any[]; leads: any[]; tcConflict: any } | null>(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [waTarget, setWaTarget] = useState<WhatsAppSendTarget | null>(null);
 
   const canCreate = ['ADMIN', 'CALL_CENTER', 'SALES', 'BANKO', 'DENTIST'].includes(user?.role || '');
   const canEdit = ['ADMIN', 'CALL_CENTER', 'SALES', 'BANKO', 'DENTIST'].includes(user?.role || '');
   const canBook = ['ADMIN', 'CALL_CENTER', 'SALES', 'BANKO'].includes(user?.role || '');
   const canPlan = ['ADMIN', 'SALES', 'DENTIST', 'BANKO'].includes(user?.role || '');
   const canMedical = ['ADMIN', 'DENTIST'].includes(user?.role || '');
+  const isAdmin = user?.role === 'ADMIN';
 
   const { data: patients = [], isLoading } = useQuery({
     queryKey: ['patients', search],
@@ -155,6 +160,42 @@ export const PatientsPage: React.FC = () => {
     queryFn: async () => (await api.get('/users/staff')).data.data as any[],
   });
 
+  const { data: dupSummary, refetch: refetchDups } = useQuery({
+    queryKey: ['patient-duplicates'],
+    enabled: isAdmin,
+    queryFn: async () =>
+      (await api.get('/patients/duplicates')).data.data as {
+        groupCount: number;
+        duplicateCount: number;
+        groups: any[];
+      },
+  });
+
+  useEffect(() => {
+    if (!addOpen) {
+      setDupCheck(null);
+      return;
+    }
+    const phone = form.phone.trim();
+    const tc = form.tc.trim();
+    if (phone.replace(/\D/g, '').length < 7 && tc.length < 5) {
+      setDupCheck(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .get('/patients/check-duplicate', { params: { phone, tc } })
+        .then((res) => {
+          const d = res.data.data;
+          setDupCheck(
+            d?.hasDuplicates ? { patients: d.patients || [], leads: d.leads || [], tcConflict: d.tcConflict || null } : null
+          );
+        })
+        .catch(() => setDupCheck(null));
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [addOpen, form.phone, form.tc]);
+
   const apptStaffOptions = useMemo(
     () =>
       staff.filter((member: any) =>
@@ -164,7 +205,7 @@ export const PatientsPage: React.FC = () => {
   );
 
   const createMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (allowDuplicatePhone?: boolean) => {
       await api.post('/patients', {
         name: form.name,
         surname: form.surname,
@@ -187,13 +228,55 @@ export const PatientsPage: React.FC = () => {
         notes: form.notes || undefined,
         tariffId: form.tariffId || undefined,
         dentistId: form.dentistId || undefined,
+        allowDuplicatePhone: Boolean(allowDuplicatePhone),
       });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['patients'] });
+      queryClient.invalidateQueries({ queryKey: ['patient-duplicates'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       setAddOpen(false);
+      setDupCheck(null);
       setForm({ ...emptyForm });
+    },
+    onError: (err: any) => {
+      const resp = err?.response?.data;
+      if (resp?.code === 'DUPLICATE_PHONE' || resp?.code === 'DUPLICATE_TC') {
+        setDupCheck({
+          patients: resp?.data?.patients || [],
+          leads: resp?.data?.leads || [],
+          tcConflict: resp?.code === 'DUPLICATE_TC' ? resp?.data?.patients?.[0] || null : null,
+        });
+        return;
+      }
+      alert(apiError(err));
+    },
+  });
+
+  const mergeMutation = useMutation({
+    mutationFn: async (payload: { primaryPatientId?: string; mergePatientIds?: string[]; mergeAll?: boolean }) => {
+      return (await api.post('/patients/merge', payload)).data.data;
+    },
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['patients'] });
+      queryClient.invalidateQueries({ queryKey: ['patient-duplicates'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      refetchDups();
+      alert(`${res?.mergedPatients ?? res?.mergedCount ?? 0} mükerrer hasta kaydı güvenle birleştirildi.`);
+    },
+    onError: (err) => alert(apiError(err)),
+  });
+
+  const toggleItemMutation = useMutation({
+    mutationFn: async ({ planId, itemId, isCompleted }: { planId: string; itemId: string; isCompleted: boolean }) => {
+      return (await api.patch(`/treatment/${planId}/items/${itemId}/toggle`, { isCompleted })).data.data;
+    },
+    onSuccess: (updatedPlan: any) => {
+      queryClient.invalidateQueries({ queryKey: ['patient', selectedId] });
+      queryClient.invalidateQueries({ queryKey: ['treatment-plans'] });
+      if (planDetail?.id === updatedPlan?.id) {
+        setPlanDetail(updatedPlan);
+      }
     },
     onError: (err) => alert(apiError(err)),
   });
@@ -297,11 +380,27 @@ export const PatientsPage: React.FC = () => {
         title="Hastalar"
         subtitle="Hasta kayıtları, tıbbi bilgiler, randevu ve tedavi geçmişi"
         action={
-          canCreate ? (
-            <Button onClick={() => setAddOpen(true)}>+ Yeni Hasta</Button>
-          ) : undefined
+          <div className="flex flex-wrap gap-2">
+            {isAdmin && (dupSummary?.groupCount ?? 0) > 0 && (
+              <Button variant="secondary" onClick={() => setMergeOpen(true)}>
+                Mükerrerleri Birleştir ({dupSummary?.duplicateCount})
+              </Button>
+            )}
+            {canCreate && <Button onClick={() => setAddOpen(true)}>+ Yeni Hasta</Button>}
+          </div>
         }
       />
+
+      {isAdmin && (dupSummary?.groupCount ?? 0) > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span>
+            Aynı telefon numarasına sahip <strong>{dupSummary?.groupCount} grup</strong> ({dupSummary?.duplicateCount} mükerrer hasta) tespit edildi.
+          </span>
+          <Button size="sm" onClick={() => setMergeOpen(true)}>
+            İncele ve Birleştir
+          </Button>
+        </div>
+      )}
 
       <Card className="p-4">
         <Input
@@ -340,20 +439,61 @@ export const PatientsPage: React.FC = () => {
 
       <Modal
         open={addOpen}
-        onClose={() => setAddOpen(false)}
+        onClose={() => {
+          setAddOpen(false);
+          setDupCheck(null);
+        }}
         title="Yeni Hasta Kaydı"
         wide
         footer={
           <>
-            <Button variant="secondary" onClick={() => setAddOpen(false)}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setAddOpen(false);
+                setDupCheck(null);
+              }}
+            >
               Vazgeç
             </Button>
-            <Button onClick={() => createMutation.mutate()} disabled={createMutation.isPending}>
-              {createMutation.isPending ? 'Kaydediliyor...' : 'Kaydet'}
-            </Button>
+            {dupCheck?.tcConflict ? null : dupCheck?.patients?.length ? (
+              <Button onClick={() => createMutation.mutate(true)} disabled={createMutation.isPending}>
+                {createMutation.isPending ? 'Kaydediliyor...' : 'Yine de Yeni Hasta Aç'}
+              </Button>
+            ) : (
+              <Button onClick={() => createMutation.mutate(false)} disabled={createMutation.isPending}>
+                {createMutation.isPending ? 'Kaydediliyor...' : 'Kaydet'}
+              </Button>
+            )}
           </>
         }
       >
+        {dupCheck && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-2">
+            <p className="font-semibold">
+              {dupCheck.tcConflict
+                ? 'Bu TC Kimlik Numarası ile kayıtlı bir hasta zaten mevcut!'
+                : 'Bu telefon numarası ile kayıtlı hasta/lead bulundu!'}
+            </p>
+            {dupCheck.patients.map((p: any) => (
+              <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-white/80 px-2.5 py-1.5 border border-amber-200">
+                <span>
+                  <strong>{p.name} {p.surname}</strong> · {p.hastaNo} · TC: {p.tc} · {p.phone}
+                </span>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setAddOpen(false);
+                    openPatient(p.id);
+                  }}
+                >
+                  Mevcut Hastayı Aç
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Field label="Ad *">
             <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -715,9 +855,25 @@ export const PatientsPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-2">{a.user?.name || '-'}</td>
                       <td className="px-4 py-2 text-right">
-                        <Button size="sm" variant="secondary" onClick={() => setApptDetail(a)}>
-                          Detay
-                        </Button>
+                        <div className="flex flex-wrap justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="success"
+                            onClick={() =>
+                              setWaTarget({
+                                kind: 'appointment',
+                                id: a.id,
+                                label: `${detail.name} ${detail.surname}`,
+                                defaultMode: 'reminder',
+                              })
+                            }
+                          >
+                            WhatsApp
+                          </Button>
+                          <Button size="sm" variant="secondary" onClick={() => setApptDetail(a)}>
+                            Detay
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -750,7 +906,7 @@ export const PatientsPage: React.FC = () => {
 
             <div>
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-semibold text-slate-800">Tedavi Planları</h3>
+                <h3 className="font-semibold text-slate-800">Tedavi Planları ve İlerleyiş</h3>
                 {canPlan && (
                   <Button
                     size="sm"
@@ -763,14 +919,44 @@ export const PatientsPage: React.FC = () => {
                   </Button>
                 )}
               </div>
+              {(() => {
+                const allItems = (detail.treatmentPlans || []).flatMap((p: any) => p.items || []);
+                const doneCount = allItems.filter((i: any) => i.isCompleted).length;
+                const remainingCount = allItems.length - doneCount;
+                const pct = allItems.length ? Math.round((doneCount / allItems.length) * 100) : 0;
+                if (allItems.length === 0) return null;
+                return (
+                  <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-700">
+                      <span>Toplam İlerleme: <strong>%{pct}</strong></span>
+                      <span>
+                        <strong className="text-emerald-700">{doneCount} yapılan</strong> ·{' '}
+                        <strong className="text-amber-700">{remainingCount} kalan</strong> · {allItems.length} işlem
+                      </span>
+                    </div>
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                      <div className="h-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })()}
               {detail.treatmentPlans?.length ? (
                 <div className="space-y-2">
-                  {detail.treatmentPlans.map((plan: any) => (
+                  {detail.treatmentPlans.map((plan: any) => {
+                    const pItems = plan.items || [];
+                    const pDone = pItems.filter((i: any) => i.isCompleted).length;
+                    const pRem = pItems.length - pDone;
+                    return (
                     <div key={plan.id} className="border border-slate-200 rounded-lg p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <Badge tone={statusTone(plan.status)}>{PLAN_STATUS_LABEL[plan.status]}</Badge>
                           <span className="text-sm font-semibold">{money(plan.totalPrice)}</span>
+                          {pItems.length > 0 && (
+                            <Badge tone={pRem === 0 ? 'green' : 'amber'}>
+                              {pDone}/{pItems.length} yapıldı
+                            </Badge>
+                          )}
                           {plan.doctor?.name && (
                             <span className="text-xs text-slate-500">· Dr. {plan.doctor.name}</span>
                           )}
@@ -778,26 +964,98 @@ export const PatientsPage: React.FC = () => {
                             <span className="text-xs text-slate-400">indirim: {money(plan.discount)}</span>
                           )}
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-xs text-slate-400">{dateOnly(plan.createdAt)}</span>
+                          <Button
+                            size="sm"
+                            variant="success"
+                            onClick={() =>
+                              setWaTarget({
+                                kind: 'plan',
+                                id: plan.id,
+                                label: `${detail.name} ${detail.surname}`,
+                              })
+                            }
+                          >
+                            WhatsApp
+                          </Button>
                           <Button size="sm" variant="secondary" onClick={() => setPlanDetail(plan)}>
                             Detay
                           </Button>
                         </div>
                       </div>
                       <ul className="mt-2 text-sm text-slate-600 space-y-1">
-                        {plan.items?.map((item: any) => (
-                          <li key={item.id}>
-                            {item.toothNo ? `${item.toothNo} - ` : ''}
-                            {item.treatment} × {item.quantity} · {money(item.price)}
+                        {pItems.map((item: any) => (
+                          <li key={item.id} className="flex items-center justify-between gap-2">
+                            <label className={`flex items-center gap-2 ${canPlan ? 'cursor-pointer' : ''} ${item.isCompleted ? 'line-through text-slate-400' : ''}`}>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(item.isCompleted)}
+                                disabled={!canPlan || toggleItemMutation.isPending}
+                                onChange={(e) =>
+                                  toggleItemMutation.mutate({
+                                    planId: plan.id,
+                                    itemId: item.id,
+                                    isCompleted: e.target.checked,
+                                  })
+                                }
+                              />
+                              <span>
+                                {item.toothNo ? `${item.toothNo} - ` : ''}
+                                {item.treatment} × {item.quantity} · {money(item.price)}
+                              </span>
+                            </label>
+                            {item.isCompleted && (
+                              <span className="shrink-0 text-[11px] text-emerald-600">
+                                {item.completedAt ? dateOnly(item.completedAt) : 'Yapıldı'}
+                              </span>
+                            )}
                           </li>
                         ))}
                       </ul>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               ) : (
                 <p className="text-sm text-slate-400">Tedavi planı yok.</p>
+              )}
+            </div>
+
+            <div>
+              <h3 className="font-semibold text-slate-800 mb-3">
+                Başvuru Geçmişi / Talepler ({detail.submissions?.length || detail.leads?.length || 0})
+              </h3>
+              {detail.submissions?.length ? (
+                <div className="space-y-2">
+                  {detail.submissions.map((sub: any) => (
+                    <div key={sub.id} className="rounded-lg border border-violet-200 bg-violet-50/40 p-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone="violet">{sub.source}</Badge>
+                          {sub.campaign?.name && <Badge tone="blue">{sub.campaign.name}</Badge>}
+                          {sub.form?.name && <span className="text-slate-600">{sub.form.name}</span>}
+                        </div>
+                        <span className="text-slate-500">{dateTime(sub.submittedAt)}</span>
+                      </div>
+                      {sub.description && <p className="mt-1 text-slate-600">{sub.description}</p>}
+                    </div>
+                  ))}
+                </div>
+              ) : detail.leads?.length ? (
+                <div className="space-y-2">
+                  {detail.leads.map((l: any) => (
+                    <div key={l.id} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        <Badge tone="slate">{l.source}</Badge>{' '}
+                        {l.campaign?.name ? `· ${l.campaign.name}` : ''}
+                      </span>
+                      <span className="text-slate-500">{dateTime(l.createdAt)}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-sm text-slate-400">Başvuru kaydı yok.</p>
               )}
             </div>
           </div>
@@ -884,9 +1142,26 @@ export const PatientsPage: React.FC = () => {
         title={`Randevu Detayı - ${apptDetail?.randevuNo || ''}`}
         wide
         footer={
-          <Button variant="secondary" onClick={() => setApptDetail(null)}>
-            Kapat
-          </Button>
+          <>
+            {apptDetail && (
+              <Button
+                variant="success"
+                onClick={() =>
+                  setWaTarget({
+                    kind: 'appointment',
+                    id: apptDetail.id,
+                    label: detail ? `${detail.name} ${detail.surname}` : undefined,
+                    defaultMode: 'reminder',
+                  })
+                }
+              >
+                WhatsApp Gönder
+              </Button>
+            )}
+            <Button variant="secondary" onClick={() => setApptDetail(null)}>
+              Kapat
+            </Button>
+          </>
         }
       >
         {apptDetail && (
@@ -970,9 +1245,25 @@ export const PatientsPage: React.FC = () => {
         title="Tedavi Planı Detayı"
         wide
         footer={
-          <Button variant="secondary" onClick={() => setPlanDetail(null)}>
-            Kapat
-          </Button>
+          <>
+            {planDetail && (
+              <Button
+                variant="success"
+                onClick={() =>
+                  setWaTarget({
+                    kind: 'plan',
+                    id: planDetail.id,
+                    label: detail ? `${detail.name} ${detail.surname}` : undefined,
+                  })
+                }
+              >
+                WhatsApp Gönder
+              </Button>
+            )}
+            <Button variant="secondary" onClick={() => setPlanDetail(null)}>
+              Kapat
+            </Button>
+          </>
         }
       >
         {planDetail && (
@@ -1005,12 +1296,33 @@ export const PatientsPage: React.FC = () => {
             {planDetail.paymentPlan?.note && (
               <p className="text-sm text-slate-500">Ödeme planı: {planDetail.paymentPlan.note}</p>
             )}
-            <Table head={['Sıra', 'Diş', 'Tedavi', 'Adet', 'Birim Fiyat', 'Toplam']}>
+            <Table head={['Durum', 'Sıra', 'Diş', 'Tedavi', 'Adet', 'Birim Fiyat', 'Toplam']}>
               {planDetail.items?.map((item: any) => (
-                <tr key={item.id}>
+                <tr key={item.id} className={item.isCompleted ? 'bg-emerald-50/40' : ''}>
+                  <td className="px-4 py-2">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(item.isCompleted)}
+                      disabled={!canPlan || toggleItemMutation.isPending}
+                      onChange={(e) =>
+                        toggleItemMutation.mutate({
+                          planId: planDetail.id,
+                          itemId: item.id,
+                          isCompleted: e.target.checked,
+                        })
+                      }
+                    />
+                  </td>
                   <td className="px-4 py-2">{item.stepOrder}</td>
                   <td className="px-4 py-2">{item.toothNo || '-'}</td>
-                  <td className="px-4 py-2 font-medium">{item.treatment}</td>
+                  <td className={`px-4 py-2 font-medium ${item.isCompleted ? 'line-through text-slate-400' : ''}`}>
+                    {item.treatment}
+                    {item.isCompleted && item.completedBy?.name && (
+                      <p className="text-[11px] font-normal text-emerald-700 no-underline">
+                        {item.completedBy.name} · {dateOnly(item.completedAt)}
+                      </p>
+                    )}
+                  </td>
                   <td className="px-4 py-2">{item.quantity}</td>
                   <td className="px-4 py-2">{money(item.price)}</td>
                   <td className="px-4 py-2 font-semibold">{money(Number(item.price) * item.quantity)}</td>
@@ -1039,6 +1351,89 @@ export const PatientsPage: React.FC = () => {
           </div>
         )}
       </Modal>
+
+      <Modal
+        open={mergeOpen}
+        onClose={() => setMergeOpen(false)}
+        title="Mükerrer Hasta Kayıtlarını Birleştir"
+        wide
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setMergeOpen(false)}>
+              Kapat
+            </Button>
+            {(dupSummary?.groupCount ?? 0) > 0 && (
+              <Button
+                variant="success"
+                disabled={mergeMutation.isPending}
+                onClick={() => {
+                  if (window.confirm(`${dupSummary?.groupCount} gruptaki tüm mükerrer hasta kayıtları birleştirilecek. Randevular, tedavi planları, ödemeler ve tıbbi kayıtlar korunur. Onaylıyor musunuz?`)) {
+                    mergeMutation.mutate({ mergeAll: true });
+                  }
+                }}
+              >
+                {mergeMutation.isPending ? 'Birleştiriliyor...' : 'Tümünü Güvenle Birleştir'}
+              </Button>
+            )}
+          </>
+        }
+      >
+        {!dupSummary?.groups?.length ? (
+          <Empty title="Mükerrer hasta bulunamadı" hint="Tüm hasta telefon numaraları benzersiz." />
+        ) : (
+          <div className="space-y-3">
+            <p className="text-xs text-slate-500">
+              Birleştirme sırasında randevular, gelişler, tedavi planları, tahsilatlar, tıbbi kayıtlar ve başvurular ana hasta kaydına taşınır; bakiyeler toplanır.
+            </p>
+            {dupSummary.groups.map((group: any) => {
+              const primaryId = group.suggestedPrimaryId;
+              const mergeIds = group.patients.filter((p: any) => p.id !== primaryId).map((p: any) => p.id);
+              return (
+                <div key={group.phoneKey} className="rounded-xl border border-slate-200 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-sm text-slate-900">
+                      Telefon: {group.phoneKey} <Badge tone="amber">{group.count} hasta</Badge>
+                    </span>
+                    <Button
+                      size="sm"
+                      disabled={mergeMutation.isPending}
+                      onClick={() => mergeMutation.mutate({ primaryPatientId: primaryId, mergePatientIds: mergeIds })}
+                    >
+                      Bu Grubu Birleştir
+                    </Button>
+                  </div>
+                  <div className="space-y-1">
+                    {group.patients.map((p: any) => (
+                      <div
+                        key={p.id}
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
+                          p.id === primaryId
+                            ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                            : 'bg-slate-50 border border-slate-100 text-slate-700'
+                        }`}
+                      >
+                        <span>
+                          <strong>{p.name} {p.surname}</strong> ({p.hastaNo}) · TC: {p.tc}
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <Badge tone={p.id === primaryId ? 'green' : 'slate'}>
+                            {p.id === primaryId ? 'Ana Kayıt' : 'Birleşecek'}
+                          </Badge>
+                          <span className="text-slate-500">
+                            {p._count?.treatmentPlans || 0} plan · {p._count?.appointments || 0} rnd
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Modal>
+
+      <WhatsAppSendModal target={waTarget} onClose={() => setWaTarget(null)} />
     </div>
   );
 };

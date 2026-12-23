@@ -3,6 +3,11 @@ import { z } from 'zod';
 import { Prisma, TrackingStatus } from '@prisma/client';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { authMiddleware, roleGuard } from '../middleware/auth';
+import {
+  getWhatsAppTemplateSettings,
+  saveWhatsAppTemplateSettings,
+  sendDirectWhatsAppMessage,
+} from '../services/whatsappMessaging';
 import { prisma } from '../lib/prisma';
 import { decryptConfig, encryptConfig, mergeSecrets, redactConfig } from '../lib/secrets';
 import { syncMetaCampaigns, syncMetaLeads } from '../lib/meta';
@@ -140,7 +145,57 @@ router.get(
 );
 
 router.use(authMiddleware);
+
+router.get(
+  '/whatsapp-templates',
+  asyncHandler(async (_req: Request, res: Response) => {
+    const settings = await getWhatsAppTemplateSettings();
+    res.json({ success: true, data: settings });
+  })
+);
+
 router.use(roleGuard('ADMIN'));
+
+router.put(
+  '/whatsapp-templates',
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = z
+      .object({
+        waReminderEnabled: z.boolean().optional(),
+        waReminderHoursBefore: z.coerce.number().int().min(1).max(168).optional(),
+        waReminderSecondEnabled: z.boolean().optional(),
+        waReminderSecondHours: z.coerce.number().int().min(1).max(72).optional(),
+        waClinicName: z.string().max(150).nullable().optional(),
+        waClinicAddress: z.string().max(500).nullable().optional(),
+        waClinicPhone: z.string().max(60).nullable().optional(),
+        waTemplateReminder: z.string().max(3000).nullable().optional(),
+        waTemplateAppointment: z.string().max(3000).nullable().optional(),
+        waTemplateTreatmentPlan: z.string().max(3000).nullable().optional(),
+      })
+      .parse(req.body || {});
+    const updated = await saveWhatsAppTemplateSettings(body);
+    res.json({ success: true, data: updated });
+  })
+);
+
+router.post(
+  '/whatsapp-templates/test',
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = z
+      .object({
+        phone: z.string().min(7),
+        text: z.string().min(1).max(4000),
+      })
+      .parse(req.body || {});
+    const result = await sendDirectWhatsAppMessage({
+      phone: body.phone,
+      text: body.text,
+      contactName: 'Test Alıcısı',
+      sentById: (req as Request & { user?: { id: string } }).user?.id || null,
+    });
+    res.json({ success: true, data: result });
+  })
+);
 
 router.get(
   '/meta/oauth/url',

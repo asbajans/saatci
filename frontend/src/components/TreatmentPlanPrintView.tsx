@@ -36,6 +36,8 @@ export type PrintableTreatmentPlan = {
     quantity: number;
     vatRate?: string | number | null;
     discount?: string | number | null;
+    isCompleted?: boolean;
+    completedAt?: string | Date | null;
   }>;
   discount: number;
   totalPrice: number;
@@ -73,6 +75,7 @@ const PrintSheet: React.FC<{ plan: PrintableTreatmentPlan }> = ({ plan }) => {
 
   const refCode = plan.id ? plan.id.slice(0, 8).toUpperCase() : 'TASLAK';
   const statusLabel = PLAN_STATUS_LABEL[plan.status] || plan.status;
+  const hasProgress = plan.items.some((item) => item.isCompleted);
 
   return (
     <div className="bg-white text-slate-900 space-y-5 p-6">
@@ -178,6 +181,7 @@ const PrintSheet: React.FC<{ plan: PrintableTreatmentPlan }> = ({ plan }) => {
               <th className="border border-slate-300 px-2.5 py-2 text-center w-12">Adet</th>
               <th className="border border-slate-300 px-2.5 py-2 text-right w-24">Birim Fiyat</th>
               <th className="border border-slate-300 px-2.5 py-2 text-center w-14">KDV %</th>
+              {hasProgress && <th className="border border-slate-300 px-2.5 py-2 text-center w-20">Durum</th>}
               <th className="border border-slate-300 px-2.5 py-2 text-right w-24">Toplam</th>
             </tr>
           </thead>
@@ -212,6 +216,15 @@ const PrintSheet: React.FC<{ plan: PrintableTreatmentPlan }> = ({ plan }) => {
                       ? `%${item.vatRate}`
                       : '-'}
                   </td>
+                  {hasProgress && (
+                    <td className="border border-slate-200 px-2.5 py-2 text-center font-semibold">
+                      {item.isCompleted ? (
+                        <span className="text-emerald-700">✓ Yapıldı</span>
+                      ) : (
+                        <span className="text-amber-700">Bekliyor</span>
+                      )}
+                    </td>
+                  )}
                   <td className="border border-slate-200 px-2.5 py-2 text-right font-semibold text-slate-900">
                     {money(rowTotal)}
                   </td>

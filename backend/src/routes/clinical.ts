@@ -112,10 +112,30 @@ router.get(
         },
         treatmentPlans: {
           include: {
-            items: { include: { service: true, tariffItem: true } },
+            items: {
+              include: {
+                service: true,
+                tariffItem: true,
+                completedBy: { select: { id: true, name: true, role: true } },
+              },
+              orderBy: { stepOrder: 'asc' },
+            },
             createdBy: { select: { id: true, name: true } },
           },
           orderBy: { createdAt: 'desc' },
+        },
+        leads: {
+          include: { campaign: { select: { id: true, name: true } } },
+          orderBy: { createdAt: 'desc' },
+        },
+        submissions: {
+          include: {
+            campaign: { select: { id: true, name: true } },
+            form: { select: { id: true, name: true } },
+            lead: { select: { id: true, name: true, status: true } },
+          },
+          orderBy: { submittedAt: 'desc' },
+          take: 50,
         },
         tariff: true,
         dentist: { select: { id: true, name: true, email: true } },

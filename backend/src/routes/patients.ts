@@ -3,6 +3,12 @@ import { asyncHandler } from '../middleware/asyncHandler';
 import { authMiddleware, roleGuard, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
 import { nextHastaNo } from '../lib/serial';
+import {
+  findDuplicatePatientGroups,
+  findPhoneDuplicates,
+  mergeAllDuplicatePatients,
+  mergePatientsIntoPrimary,
+} from '../lib/dedup';
 import { z } from 'zod';
 
 const router = Router();
@@ -38,6 +44,7 @@ const patientSchema = z.object({
   notes: z.string().optional(),
   tariffId: z.string().uuid().optional().nullable(),
   dentistId: z.string().uuid().optional().nullable(),
+  allowDuplicatePhone: z.boolean().optional(),
 });
 
 const medicalSchema = z.object({
@@ -86,6 +93,68 @@ router.get(
 );
 
 router.get(
+  '/check-duplicate',
+  roleGuard('ADMIN', 'CALL_CENTER', 'SALES', 'BANKO', 'DENTIST'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const phone = String(req.query.phone || '').trim();
+    const tc = String(req.query.tc || '').trim();
+    if (phone.length < 5 && tc.length < 5) {
+      return res.json({
+        success: true,
+        data: { phoneKey: '', leads: [], patients: [], tcConflict: null, hasDuplicates: false },
+      });
+    }
+    const result = await findPhoneDuplicates(phone, tc);
+    res.json({ success: true, data: result });
+  })
+);
+
+router.get(
+  '/duplicates',
+  roleGuard('ADMIN'),
+  asyncHandler(async (_req: Request, res: Response) => {
+    const groups = await findDuplicatePatientGroups();
+    res.json({
+      success: true,
+      data: {
+        groupCount: groups.length,
+        duplicateCount: groups.reduce((sum, g) => sum + (g.count - 1), 0),
+        groups,
+      },
+    });
+  })
+);
+
+router.post(
+  '/merge',
+  roleGuard('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = z
+      .object({
+        primaryPatientId: z.string().uuid().optional(),
+        mergePatientIds: z.array(z.string().uuid()).optional(),
+        mergeAll: z.boolean().optional(),
+      })
+      .parse(req.body);
+
+    if (body.mergeAll) {
+      const result = await mergeAllDuplicatePatients();
+      return res.json({ success: true, data: result });
+    }
+
+    if (!body.primaryPatientId || !body.mergePatientIds?.length) {
+      return res.status(400).json({
+        success: false,
+        message: 'Birleştirme için ana hasta ve en az bir mükerrer hasta seçilmelidir',
+      });
+    }
+
+    const result = await mergePatientsIntoPrimary(body.primaryPatientId, body.mergePatientIds);
+    res.json({ success: true, data: result });
+  })
+);
+
+router.get(
   '/:id',
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const role = req.user!.role;
@@ -109,13 +178,29 @@ router.get(
         },
         treatmentPlans: {
           include: {
-            items: true,
+            items: {
+              include: { completedBy: { select: { id: true, name: true, role: true } } },
+              orderBy: { stepOrder: 'asc' },
+            },
             invoices: true,
             createdBy: { select: { id: true, name: true, role: true } },
             doctor: { select: { id: true, name: true, role: true } },
             campaign: { select: { id: true, name: true } },
           },
           orderBy: { createdAt: 'desc' },
+        },
+        leads: {
+          include: { campaign: { select: { id: true, name: true } } },
+          orderBy: { createdAt: 'desc' },
+        },
+        submissions: {
+          include: {
+            campaign: { select: { id: true, name: true } },
+            form: { select: { id: true, name: true } },
+            lead: { select: { id: true, name: true, status: true } },
+          },
+          orderBy: { submittedAt: 'desc' },
+          take: 50,
         },
         medicalRecord: role === 'DENTIST' || role === 'ADMIN',
         tariff: true,
@@ -135,6 +220,23 @@ router.post(
   roleGuard('ADMIN', 'CALL_CENTER', 'SALES', 'BANKO', 'DENTIST'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const data = patientSchema.parse(req.body);
+    const dups = await findPhoneDuplicates(data.phone, data.tc);
+    if (dups.tcConflict) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_TC',
+        message: 'Bu TC kimlik numarası ile kayıtlı bir hasta zaten var.',
+        data: { patients: [dups.tcConflict], leads: dups.leads },
+      });
+    }
+    if (!data.allowDuplicatePhone && dups.patients.length > 0) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_PHONE',
+        message: 'Bu telefon numarası ile kayıtlı bir hasta zaten var. Devam etmek istiyorsanız onaylayın.',
+        data: { patients: dups.patients, leads: dups.leads },
+      });
+    }
     const hastaNo = data.hastaNo || (await nextHastaNo());
     const patient = await prisma.patient.create({
       data: {

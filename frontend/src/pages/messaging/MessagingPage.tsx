@@ -41,6 +41,7 @@ import {
   useMessagingStatus,
 } from '../../lib/messaging';
 import { useEntitlements } from '../../lib/license';
+import { WhatsAppSendModal, type WhatsAppSendTarget } from '../../components/WhatsAppSendModal';
 import {
   ChatMessage,
   Conversation,
@@ -131,6 +132,7 @@ type ContextPanelProps = {
   onConvert: () => void;
   onAppointment: () => void;
   onPlan: () => void;
+  onSendWhatsApp: (target: WhatsAppSendTarget) => void;
 };
 
 const ContextPanel: React.FC<ContextPanelProps> = ({
@@ -141,6 +143,7 @@ const ContextPanel: React.FC<ContextPanelProps> = ({
   onConvert,
   onAppointment,
   onPlan,
+  onSendWhatsApp,
 }) => {
   if (!context) {
     return (
@@ -219,9 +222,18 @@ const ContextPanel: React.FC<ContextPanelProps> = ({
                       <span className="font-medium text-slate-700">{dateTime(appointment.appointmentDate)}</span>
                       <Badge tone={statusTone(appointment.status)}>{APPT_STATUS_LABEL[appointment.status]}</Badge>
                     </div>
-                    <p className="mt-1 text-slate-500">
-                      {APPT_TYPE_LABEL[appointment.type]} · {appointment.user?.name || 'Atanmadı'}
-                    </p>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p className="text-slate-500">
+                        {APPT_TYPE_LABEL[appointment.type]} · {appointment.user?.name || 'Atanmadı'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onSendWhatsApp({ kind: 'appointment', id: appointment.id, defaultMode: 'reminder' })}
+                        className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        WA Gönder
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -240,9 +252,18 @@ const ContextPanel: React.FC<ContextPanelProps> = ({
                       <span className="font-medium text-slate-700">{money(plan.grandTotal ?? plan.totalPrice)}</span>
                       <Badge tone={statusTone(plan.status)}>{PLAN_STATUS_LABEL[plan.status]}</Badge>
                     </div>
-                    <p className="mt-1 text-slate-500">
-                      {plan.items.length} kalem · {plan.createdBy?.name || 'Sistem'}
-                    </p>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p className="text-slate-500">
+                        {plan.items.length} kalem · {plan.createdBy?.name || 'Sistem'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onSendWhatsApp({ kind: 'plan', id: plan.id })}
+                        className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        WA Gönder
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -367,6 +388,8 @@ const MessagingInbox: React.FC = () => {
   const [draft, setDraft] = useState('');
   const [sendError, setSendError] = useState('');
   const [contextOpen, setContextOpen] = useState(false);
+  const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const [waTarget, setWaTarget] = useState<WhatsAppSendTarget | null>(null);
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [contactForm, setContactForm] = useState({ name: '', phone: '', email: '', notes: '' });
@@ -519,7 +542,7 @@ const MessagingInbox: React.FC = () => {
   }, [selectedId, selectedConversation, queryClient]);
 
   const role = user?.role;
-  const canManagePlan = ['ADMIN', 'SALES', 'DENTIST'].includes(role || '');
+  const canManagePlan = ['ADMIN', 'SALES', 'DENTIST', 'BANKO'].includes(role || '');
   const canSendConversion = ['ADMIN', 'CALL_CENTER', 'SALES'].includes(role || '');
   const canSeePayments = ['ADMIN', 'BANKO'].includes(role || '');
   const isAdmin = role === 'ADMIN';
@@ -965,8 +988,8 @@ const MessagingInbox: React.FC = () => {
       />
 
       <Card className="overflow-hidden">
-        <div className="grid min-h-[calc(100vh-220px)] grid-cols-1 lg:grid-cols-[320px_1fr] xl:grid-cols-[340px_1fr_360px]">
-          <div className="flex min-h-[360px] flex-col border-b border-slate-200 lg:border-b-0 lg:border-r">
+        <div className="grid h-[calc(100vh-150px)] lg:h-[calc(100vh-175px)] min-h-[520px] grid-cols-1 lg:grid-cols-[320px_1fr] xl:grid-cols-[340px_1fr_350px] overflow-hidden">
+          <div className={`${mobileChatOpen ? 'hidden lg:flex' : 'flex'} min-h-0 flex-col overflow-hidden border-b border-slate-200 lg:border-b-0 lg:border-r`}>
             <div className="space-y-2 border-b border-slate-200 p-3">
               <Input
                 value={search}
@@ -1030,6 +1053,7 @@ const MessagingInbox: React.FC = () => {
                       onClick={() => {
                         setSelectedId(conversation.id);
                         setSendError('');
+                        setMobileChatOpen(true);
                       }}
                       className={`flex w-full items-start gap-3 border-b border-slate-100 px-3 py-3 text-left transition ${
                         active ? 'bg-blue-50' : 'hover:bg-slate-50'
@@ -1075,16 +1099,24 @@ const MessagingInbox: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex min-h-[480px] flex-col">
+          <div className={`${mobileChatOpen ? 'flex' : 'hidden lg:flex'} min-h-0 flex-col overflow-hidden bg-slate-50`}>
             {!selectedConversation ? (
               <div className="flex flex-1 items-center justify-center p-6">
                 <Empty title="Bir konuşma seçin" hint="Soldaki listeden konuşma seçerek mesajlaşmaya başlayın." />
               </div>
             ) : (
               <>
-                <div className="border-b border-slate-200 p-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
+                <div className="shrink-0 border-b border-slate-200 bg-white p-3">
+                  <div className="flex items-center justify-between gap-2 sm:gap-3">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMobileChatOpen(false)}
+                        className="lg:hidden shrink-0 rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        ←
+                      </button>
+                      <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="truncate text-sm font-bold text-slate-900">
                           {displayName(selectedConversation)}
@@ -1097,6 +1129,7 @@ const MessagingInbox: React.FC = () => {
                         {selectedConversation.contact.phone || selectedConversation.externalThreadId}
                         {selectedConversation.patient ? ` · Hasta No: ${selectedConversation.patient.hastaNo}` : ''}
                       </p>
+                      </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <Select
@@ -1230,7 +1263,7 @@ const MessagingInbox: React.FC = () => {
                   )}
                 </div>
 
-                <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto bg-slate-50 p-4">
+                <div ref={scrollRef} className="flex-1 min-h-0 space-y-3 overflow-y-auto bg-slate-50 p-4">
                   {messages.length === 0 ? (
                     <Empty title="Henüz mesaj yok" hint="İlk mesajı aşağıdan gönderin." />
                   ) : (
@@ -1280,11 +1313,11 @@ const MessagingInbox: React.FC = () => {
                   )}
                 </div>
 
-                <div className="border-t border-slate-200 p-3">
+                <div className="shrink-0 border-t-2 border-slate-200 bg-white p-3.5">
                   {sendError && <p className="mb-2 text-xs text-red-600">{sendError}</p>}
-                  <div className="flex items-end gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-2">
                     <Textarea
-                      rows={2}
+                      rows={3}
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
                       onKeyDown={(event) => {
@@ -1293,22 +1326,24 @@ const MessagingInbox: React.FC = () => {
                           handleSend();
                         }
                       }}
-                      placeholder="Mesaj yazın... (Enter gönder, Shift+Enter alt satır)"
-                      className="flex-1 resize-none"
+                      placeholder="Mesajınızı yazın... (Enter gönder, Shift+Enter alt satır)"
+                      className="min-h-[82px] max-h-[180px] flex-1 resize-y text-sm leading-relaxed"
                     />
-                    {entitlements.aiAutoReply && (
-                      <Button
-                        variant="secondary"
-                        onClick={() => aiReplyMutation.mutate(false)}
-                        disabled={!selectedId || aiReplyMutation.isPending}
-                        title="AI ile yanıt taslağı oluştur"
-                      >
-                        {aiReplyMutation.isPending ? 'AI...' : '✨ AI Taslak'}
+                    <div className="flex shrink-0 items-center justify-end gap-2">
+                      {entitlements.aiAutoReply && (
+                        <Button
+                          variant="secondary"
+                          onClick={() => aiReplyMutation.mutate(false)}
+                          disabled={!selectedId || aiReplyMutation.isPending}
+                          title="AI ile yanıt taslağı oluştur"
+                        >
+                          {aiReplyMutation.isPending ? 'AI...' : '✨ AI Taslak'}
+                        </Button>
+                      )}
+                      <Button onClick={handleSend} disabled={!draft.trim() || sendMutation.isPending}>
+                        {sendMutation.isPending ? 'Gönderiliyor...' : 'Gönder'}
                       </Button>
-                    )}
-                    <Button onClick={handleSend} disabled={!draft.trim() || sendMutation.isPending}>
-                      {sendMutation.isPending ? 'Gönderiliyor...' : 'Gönder'}
-                    </Button>
+                    </div>
                   </div>
                   <p className="mt-2 text-[11px] text-slate-400">
                     WhatsApp QR oturumu kopsa bile mesajlar kuyruğa alınır ve bağlantı kurulduğunda otomatik iletilir. Meta Cloud kanallarında 24 saat penceresi geçerlidir.
@@ -1318,7 +1353,7 @@ const MessagingInbox: React.FC = () => {
             )}
           </div>
 
-          <div className="hidden border-l border-slate-200 xl:block xl:max-h-[calc(100vh-220px)]">
+          <div className="hidden min-h-0 overflow-hidden border-l border-slate-200 xl:block">
             <ContextPanel
               context={context}
               canManagePlan={canManagePlan}
@@ -1327,6 +1362,7 @@ const MessagingInbox: React.FC = () => {
               onConvert={openConvert}
               onAppointment={openAppointment}
               onPlan={openPlan}
+              onSendWhatsApp={(target) => setWaTarget(target)}
             />
           </div>
         </div>
@@ -1358,8 +1394,17 @@ const MessagingInbox: React.FC = () => {
             setContextOpen(false);
             openPlan();
           }}
+          onSendWhatsApp={(target) => {
+            setContextOpen(false);
+            setWaTarget(target);
+          }}
         />
       </Modal>
+      <WhatsAppSendModal
+        target={waTarget}
+        onClose={() => setWaTarget(null)}
+        onSent={() => invalidateConversation()}
+      />
 
       <Modal
         open={renameOpen}

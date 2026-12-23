@@ -14,6 +14,7 @@ import {
   PrintableTreatmentPlan,
   TreatmentPlanPrintView,
 } from '../../components/TreatmentPlanPrintView';
+import { WhatsAppSendModal, type WhatsAppSendTarget } from '../../components/WhatsAppSendModal';
 import {
   Badge,
   Button,
@@ -74,6 +75,8 @@ function savedPlanToPrintable(plan: any): PrintableTreatmentPlan {
     quantity: item.quantity || 1,
     vatRate: item.vatRate,
     discount: item.discount,
+    isCompleted: Boolean(item.isCompleted),
+    completedAt: item.completedAt || null,
   }));
   return {
     id: plan.id,
@@ -111,6 +114,8 @@ export const TreatmentPage: React.FC = () => {
   const [planNotes, setPlanNotes] = useState('');
   const [doctorFilter, setDoctorFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [itemFilter, setItemFilter] = useState<'all' | 'remaining' | 'completed'>('all');
+  const [waTarget, setWaTarget] = useState<WhatsAppSendTarget | null>(null);
 
   const canManage = ['ADMIN', 'SALES', 'DENTIST', 'BANKO'].includes(user?.role || '');
 
@@ -422,6 +427,14 @@ export const TreatmentPage: React.FC = () => {
     onError: (err) => alert(apiError(err)),
   });
 
+  const toggleItemMutation = useMutation({
+    mutationFn: async ({ planId, itemId, isCompleted }: { planId: string; itemId: string; isCompleted: boolean }) => {
+      return (await api.patch(`/treatment/${planId}/items/${itemId}/toggle`, { isCompleted })).data.data;
+    },
+    onSuccess: invalidate,
+    onError: (err) => alert(apiError(err)),
+  });
+
   const saveDisabled =
     !patientId ||
     !doctorId ||
@@ -462,8 +475,12 @@ export const TreatmentPage: React.FC = () => {
         ) : plans.length === 0 ? (
           <Empty title="Tedavi planı bulunamadı" />
         ) : (
-          <Table head={['Hasta', 'Doktor', 'Kanal', 'Satışı Yapan', 'Durum', 'Toplam', 'Kalem', 'Tarih', 'İşlem']}>
-            {plans.map((plan: any) => (
+          <Table head={['Hasta', 'Doktor', 'Kanal', 'Satışı Yapan', 'Durum', 'İlerleme', 'Toplam', 'Tarih', 'İşlem']}>
+            {plans.map((plan: any) => {
+              const pItems = plan.items || [];
+              const pDone = pItems.filter((i: any) => i.isCompleted).length;
+              const pPct = pItems.length ? Math.round((pDone / pItems.length) * 100) : 0;
+              return (
               <tr key={plan.id} className="hover:bg-slate-50">
                 <td className="px-4 py-3">
                   <button className="text-left" onClick={() => setDetailId(plan.id)}>
@@ -482,11 +499,19 @@ export const TreatmentPage: React.FC = () => {
                 <td className="px-4 py-3">
                   <Badge tone={statusTone(plan.status)}>{PLAN_STATUS_LABEL[plan.status]}</Badge>
                 </td>
+                <td className="px-4 py-3 min-w-[110px]">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-slate-600">
+                    <span>{pDone} / {pItems.length}</span>
+                    <span>%{pPct}</span>
+                  </div>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div className="h-full bg-emerald-500 transition-all" style={{ width: `${pPct}%` }} />
+                  </div>
+                </td>
                 <td className="px-4 py-3 font-semibold">{money(plan.totalPrice)}</td>
-                <td className="px-4 py-3 text-slate-500">{plan.items?.length || 0}</td>
                 <td className="px-4 py-3 text-slate-500">{dateOnly(plan.createdAt)}</td>
                 <td className="px-4 py-3">
-                  <div className="flex items-center justify-end gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
                     {canManage && plan.status === 'DRAFT' && (
                       <>
                         <Button size="sm" variant="success" onClick={() => approveMutation.mutate(plan.id)}>
@@ -524,6 +549,19 @@ export const TreatmentPage: React.FC = () => {
                     )}
                     <Button
                       size="sm"
+                      variant="success"
+                      onClick={() =>
+                        setWaTarget({
+                          kind: 'plan',
+                          id: plan.id,
+                          label: `${plan.patient?.name || ''} ${plan.patient?.surname || ''}`.trim(),
+                        })
+                      }
+                    >
+                      WhatsApp
+                    </Button>
+                    <Button
+                      size="sm"
                       variant="secondary"
                       onClick={() => setPrintPlan(savedPlanToPrintable(plan))}
                     >
@@ -535,7 +573,8 @@ export const TreatmentPage: React.FC = () => {
                   </div>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </Table>
         )}
       </Card>
@@ -799,6 +838,18 @@ export const TreatmentPage: React.FC = () => {
               <Button variant="secondary" onClick={() => setDetailId(null)}>
                 Kapat
               </Button>
+              <Button
+                variant="success"
+                onClick={() =>
+                  setWaTarget({
+                    kind: 'plan',
+                    id: detail.id,
+                    label: `${detail.patient?.name || ''} ${detail.patient?.surname || ''}`.trim(),
+                  })
+                }
+              >
+                WhatsApp&apos;tan Gönder
+              </Button>
               <Button onClick={() => setPrintPlan(savedPlanToPrintable(detail))}>
                 Yazdır / PDF
               </Button>
@@ -863,27 +914,85 @@ export const TreatmentPage: React.FC = () => {
               <TreatmentDentalChart items={detail.items || []} readOnly />
             </div>
 
-            <Table head={['Sıra', 'Renk', 'Diş', 'Tedavi', 'Adet', 'Birim Fiyat', 'Toplam']}>
-              {detail.items?.map((item: any) => {
-                const color = detailColorSummary.colorByKey.get(getItemColorKey(item));
-                return (
-                  <tr key={item.id}>
-                    <td className="px-4 py-2">{item.stepOrder}</td>
-                    <td className="px-4 py-2">
-                      <span
-                        className="inline-block h-3.5 w-3.5 rounded"
-                        style={{ backgroundColor: color?.hex || '#CBD5E1' }}
-                      />
-                    </td>
-                    <td className="px-4 py-2">{item.toothNo || '-'}</td>
-                    <td className="px-4 py-2 font-medium">{item.treatment}</td>
-                    <td className="px-4 py-2">{item.quantity}</td>
-                    <td className="px-4 py-2">{money(item.price)}</td>
-                    <td className="px-4 py-2 font-semibold">{money(Number(item.price) * item.quantity)}</td>
-                  </tr>
-                );
-              })}
-            </Table>
+            {(() => {
+              const allItems = detail.items || [];
+              const doneCount = allItems.filter((i: any) => i.isCompleted).length;
+              const remainingCount = allItems.length - doneCount;
+              const pct = allItems.length ? Math.round((doneCount / allItems.length) * 100) : 0;
+              const filteredItems = allItems.filter((i: any) =>
+                itemFilter === 'all' ? true : itemFilter === 'completed' ? Boolean(i.isCompleted) : !i.isCompleted
+              );
+              return (
+                <>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-700">
+                      <span>
+                        İlerleme: <strong>%{pct}</strong> ·{' '}
+                        <span className="text-emerald-700 font-semibold">{doneCount} yapılan</span> ·{' '}
+                        <span className="text-amber-700 font-semibold">{remainingCount} kalan</span>
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button size="sm" variant={itemFilter === 'all' ? 'primary' : 'secondary'} onClick={() => setItemFilter('all')}>
+                          Tümü ({allItems.length})
+                        </Button>
+                        <Button size="sm" variant={itemFilter === 'remaining' ? 'primary' : 'secondary'} onClick={() => setItemFilter('remaining')}>
+                          Kalanlar ({remainingCount})
+                        </Button>
+                        <Button size="sm" variant={itemFilter === 'completed' ? 'primary' : 'secondary'} onClick={() => setItemFilter('completed')}>
+                          Yapılanlar ({doneCount})
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                      <div className="h-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                  <Table head={['Yapıldı', 'Sıra', 'Renk', 'Diş', 'Tedavi', 'Adet', 'Birim Fiyat', 'Toplam']}>
+                    {filteredItems.map((item: any) => {
+                      const color = detailColorSummary.colorByKey.get(getItemColorKey(item));
+                      return (
+                        <tr key={item.id} className={item.isCompleted ? 'bg-emerald-50/40' : ''}>
+                          <td className="px-4 py-2">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(item.isCompleted)}
+                              disabled={!canManage || toggleItemMutation.isPending}
+                              onChange={(e) =>
+                                toggleItemMutation.mutate({
+                                  planId: detail.id,
+                                  itemId: item.id,
+                                  isCompleted: e.target.checked,
+                                })
+                              }
+                            />
+                          </td>
+                          <td className="px-4 py-2">{item.stepOrder}</td>
+                          <td className="px-4 py-2">
+                            <span
+                              className="inline-block h-3.5 w-3.5 rounded"
+                              style={{ backgroundColor: color?.hex || '#CBD5E1' }}
+                            />
+                          </td>
+                          <td className="px-4 py-2">{item.toothNo || '-'}</td>
+                          <td className={`px-4 py-2 font-medium ${item.isCompleted ? 'line-through text-slate-400' : ''}`}>
+                            {item.treatment}
+                            {item.isCompleted && (
+                              <p className="text-[11px] font-normal text-emerald-700 no-underline">
+                                ✓ {item.completedBy?.name || 'Tamamlandı'}
+                                {item.completedAt ? ` · ${dateOnly(item.completedAt)}` : ''}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-2">{item.quantity}</td>
+                          <td className="px-4 py-2">{money(item.price)}</td>
+                          <td className="px-4 py-2 font-semibold">{money(Number(item.price) * item.quantity)}</td>
+                        </tr>
+                      );
+                    })}
+                  </Table>
+                </>
+              );
+            })()}
             <div>
               <h4 className="font-semibold text-slate-800 mb-2">Faturalar</h4>
               {detail.invoices?.length ? (
@@ -908,6 +1017,7 @@ export const TreatmentPage: React.FC = () => {
       </Modal>
 
       <TreatmentPlanPrintView plan={printPlan} onClose={() => setPrintPlan(null)} />
+      <WhatsAppSendModal target={waTarget} onClose={() => setWaTarget(null)} />
     </div>
   );
 };

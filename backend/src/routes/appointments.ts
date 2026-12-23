@@ -4,6 +4,7 @@ import { authMiddleware, roleGuard, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
 import { nextRandevuNo } from '../lib/serial';
 import { changeLeadStatus } from '../lib/tracking';
+import { buildAppointmentWhatsAppText, sendAppointmentWhatsApp } from '../services/whatsappMessaging';
 import { z } from 'zod';
 
 const router = Router();
@@ -283,6 +284,45 @@ router.patch(
       include: includeRelations,
     });
     res.json({ success: true, data: appointment });
+  })
+);
+
+router.get(
+  '/:id/whatsapp-preview',
+  roleGuard('ADMIN', 'CALL_CENTER', 'SALES', 'BANKO', 'DENTIST'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const mode = req.query.mode === 'reminder' ? 'reminder' : 'info';
+    const preview = await buildAppointmentWhatsAppText(req.params.id, mode);
+    res.json({
+      success: true,
+      data: {
+        phone: preview.phone,
+        patientName: preview.patientName,
+        text: preview.text,
+        mode,
+      },
+    });
+  })
+);
+
+router.post(
+  '/:id/send-whatsapp',
+  roleGuard('ADMIN', 'CALL_CENTER', 'SALES', 'BANKO', 'DENTIST'),
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const body = z
+      .object({
+        mode: z.enum(['info', 'reminder']).optional(),
+        customMessage: z.string().max(4000).optional(),
+      })
+      .parse(req.body || {});
+
+    const result = await sendAppointmentWhatsApp({
+      appointmentId: req.params.id,
+      mode: body.mode || 'info',
+      customMessage: body.customMessage,
+      sentById: req.user!.id,
+    });
+    res.json({ success: true, data: result });
   })
 );
 

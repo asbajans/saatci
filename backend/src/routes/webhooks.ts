@@ -3,7 +3,8 @@ import { Router, Request, Response } from 'express';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { prisma } from '../lib/prisma';
 import { decryptConfig } from '../lib/secrets';
-import { recordLeadCreated, resolveCampaignId } from '../lib/tracking';
+import { resolveCampaignId } from '../lib/tracking';
+import { createOrAttachLeadSubmission } from '../lib/dedup';
 import { graphRequest } from '../lib/graph';
 import {
   fieldMappingsFromQuestions,
@@ -157,28 +158,18 @@ type LeadPayload = {
 async function createInboundLead(payload: LeadPayload) {
   if (!payload.phone || payload.phone.trim().length < 5) return null;
 
-  if (payload.externalId) {
-    const existing = await prisma.lead.findFirst({
-      where: { externalId: payload.externalId, source: payload.source },
-    });
-    if (existing) return { lead: existing, created: false };
-  }
-
   const campaignId = await resolveCampaignId({ campaignId: payload.campaignId });
-  const lead = await prisma.lead.create({
-    data: {
-      name: payload.name.trim() || 'Meta Lead',
-      phone: payload.phone.trim(),
-      email: payload.email || null,
-      source: payload.source,
-      campaignId: campaignId || null,
-      externalId: payload.externalId || null,
-      status: 'NEW',
-      rawPayload: payload.raw as any,
-    },
+  const outcome = await createOrAttachLeadSubmission({
+    name: payload.name.trim() || 'Meta Lead',
+    phone: payload.phone.trim(),
+    email: payload.email || null,
+    source: payload.source,
+    campaignId: campaignId || null,
+    externalId: payload.externalId || null,
+    status: 'NEW',
+    rawPayload: payload.raw as any,
   });
-  await recordLeadCreated(lead);
-  return { lead, created: true };
+  return { lead: outcome.lead, created: outcome.created, attached: outcome.attached };
 }
 
 async function logInbound(

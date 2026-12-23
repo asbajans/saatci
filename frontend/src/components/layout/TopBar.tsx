@@ -132,7 +132,7 @@ export const TopBar: React.FC<{ user: any; onMenuClick?: () => void }> = ({ user
   return (
     <>
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
-        <div className="flex items-center justify-between px-4 md:px-6 py-3">
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-4 md:px-6 py-3">
           <div className="flex items-center gap-3">
             <button
               onClick={onMenuClick}
@@ -143,7 +143,7 @@ export const TopBar: React.FC<{ user: any; onMenuClick?: () => void }> = ({ user
             </button>
             <img src="/saatci-logo.svg" alt="Saatçi Diş Kliniği" className="h-9 w-auto md:hidden" />
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 sm:gap-4 shrink-0">
             {canSeeReminders && (
               <div ref={bellRef} className="relative">
                 <button
@@ -210,7 +210,7 @@ export const TopBar: React.FC<{ user: any; onMenuClick?: () => void }> = ({ user
             </div>
             <button
               onClick={handleLogout}
-              className="px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 rounded-lg transition"
+              className="px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-medium text-red-600 hover:bg-red-50 rounded-lg transition whitespace-nowrap"
             >
               Çıkış
             </button>

@@ -66,7 +66,7 @@ const App = () => {
             !isAuthenticated || !user ? (
               <Login />
             ) : (
-              <div className="min-h-screen bg-gray-50">
+              <div className="min-h-screen bg-gray-50 overflow-x-hidden">
                 <TopBar user={user} onMenuClick={() => setSidebarOpen(true)} />
                 <div className="flex">
                   <Sidebar user={user} open={sidebarOpen} onClose={() => setSidebarOpen(false)} />

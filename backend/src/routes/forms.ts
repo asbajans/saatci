@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { authMiddleware, roleGuard } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
-import { resolveCampaignId, recordLeadCreated } from '../lib/tracking';
+import { resolveCampaignId } from '../lib/tracking';
+import { createOrAttachLeadSubmission } from '../lib/dedup';
 
 const router = Router();
 export const publicFormsRouter = Router();
@@ -222,32 +223,30 @@ publicFormsRouter.post(
       form.campaignId ||
       (await resolveCampaignId({ utmCampaign: data.utmCampaign, utmSource: data.utmSource }));
 
-    const lead = await prisma.lead.create({
-      data: {
-        name: data.name.trim(),
-        phone: data.phone.trim(),
-        email: data.email || null,
-        source: form.source || form.campaign?.channel || 'Web',
-        campaignId: campaignId || null,
-        formId: form.id,
-        status: 'NEW',
-        externalId: data.externalId,
-        utmSource: data.utmSource,
-        utmMedium: data.utmMedium,
-        utmCampaign: data.utmCampaign,
-        utmTerm: data.utmTerm,
-        utmContent: data.utmContent,
-        fbclid: data.fbclid,
-        gclid: data.gclid,
-        ttclid: data.ttclid,
-        landingPage: data.landingPage,
-        referrer: data.referrer,
-        rawPayload: { ...req.body, message: data.message },
-      },
-      include: { campaign: true },
+    const outcome = await createOrAttachLeadSubmission({
+      name: data.name,
+      phone: data.phone,
+      email: data.email || null,
+      source: form.source || form.campaign?.channel || 'Web',
+      campaignId: campaignId || null,
+      formId: form.id,
+      status: 'NEW',
+      externalId: data.externalId || null,
+      utmSource: data.utmSource || null,
+      utmMedium: data.utmMedium || null,
+      utmCampaign: data.utmCampaign || null,
+      utmTerm: data.utmTerm || null,
+      utmContent: data.utmContent || null,
+      fbclid: data.fbclid || null,
+      gclid: data.gclid || null,
+      ttclid: data.ttclid || null,
+      landingPage: data.landingPage || null,
+      referrer: data.referrer || null,
+      description: data.message || null,
+      rawPayload: { ...req.body, message: data.message },
     });
+    const lead = outcome.lead;
 
-    await recordLeadCreated(lead);
     await prisma.inboundEvent.create({
       data: {
         type: 'WEB_FORM',

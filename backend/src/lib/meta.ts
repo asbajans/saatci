@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
-import { recordLeadCreated } from './tracking';
+import { createOrAttachLeadSubmission } from './dedup';
 import { graphGetAll, graphRequest, normalizeAdAccountId } from './graph';
 import {
   fieldMappingsFromQuestions,
@@ -332,23 +332,27 @@ export async function syncMetaLeads(params: {
         continue;
       }
 
-      const newLead = await prisma.lead.create({
-        data,
-        include: { campaign: true },
+      const outcome = await createOrAttachLeadSubmission({
+        name: data.name,
+        phone: data.phone,
+        email: data.email || null,
+        source: data.source,
+        campaignId: data.campaignId || null,
+        status: 'NEW',
+        externalId: data.externalId || null,
+        utmSource: data.utmSource || null,
+        utmMedium: data.utmMedium || null,
+        utmCampaign: data.utmCampaign || null,
+        utmTerm: data.utmTerm || null,
+        utmContent: data.utmContent || null,
+        fbclid: data.fbclid || null,
+        gclid: data.gclid || null,
+        ttclid: data.ttclid || null,
+        landingPage: data.landingPage || null,
+        referrer: data.referrer || null,
+        rawPayload: data.rawPayload,
       });
-
-      await recordLeadCreated(
-        {
-          id: newLead.id,
-          status: newLead.status,
-          campaignId: newLead.campaignId,
-          patientId: newLead.patientId,
-          name: newLead.name,
-          phone: newLead.phone,
-          email: newLead.email,
-        },
-        undefined
-      );
+      const newLead = outcome.lead;
 
       const processed = await prisma.inboundEvent.findFirst({
         where: { type: 'META_LEAD_ADS', externalId },

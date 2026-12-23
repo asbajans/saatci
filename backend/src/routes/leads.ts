@@ -3,7 +3,14 @@ import { Prisma } from '@prisma/client';
 import { asyncHandler } from '../middleware/asyncHandler';
 import { authMiddleware, roleGuard, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
-import { changeLeadStatus, recordLeadCreated, resolveCampaignId } from '../lib/tracking';
+import { changeLeadStatus, resolveCampaignId } from '../lib/tracking';
+import {
+  createOrAttachLeadSubmission,
+  findDuplicateLeadGroups,
+  findPhoneDuplicates,
+  mergeAllDuplicateLeads,
+  mergeLeadsIntoPrimary,
+} from '../lib/dedup';
 import { z } from 'zod';
 
 const router = Router();
@@ -49,6 +56,8 @@ const leadSchema = z.object({
   status: leadStatusEnum.optional(),
   patientId: z.string().uuid().optional().nullable(),
   description: z.string().max(5000).nullable().optional(),
+  duplicateAction: z.enum(['attach', 'create_new']).optional(),
+  targetLeadId: z.string().uuid().optional().nullable(),
   ...attributionFields,
   ...callbackFields,
 });
@@ -62,6 +71,8 @@ const leadUpdateSchema = z.object({
   status: leadStatusEnum.optional(),
   patientId: z.string().uuid().nullable().optional(),
   description: z.string().max(5000).nullable().optional(),
+  duplicateAction: z.enum(['attach', 'create_new']).optional(),
+  targetLeadId: z.string().uuid().optional().nullable(),
   ...attributionFields,
   ...callbackFields,
 });
@@ -81,7 +92,15 @@ const includeRelations = {
     take: 3,
   },
   visits: { select: { id: true, protokolNo: true, status: true, visitDate: true } },
-  _count: { select: { notes: true } },
+  submissions: {
+    include: {
+      campaign: { select: { id: true, name: true } },
+      form: { select: { id: true, name: true } },
+    },
+    orderBy: { submittedAt: 'desc' as const },
+    take: 20,
+  },
+  _count: { select: { notes: true, submissions: true } },
 } as const;
 
 const leadsQuerySchema = z.object({
@@ -184,6 +203,64 @@ router.get(
 );
 
 router.get(
+  '/check-duplicate',
+  roleGuard('ADMIN', 'CALL_CENTER', 'SALES', 'BANKO'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const phone = String(req.query.phone || '').trim();
+    if (phone.length < 5) {
+      return res.json({ success: true, data: { phoneKey: '', leads: [], patients: [], hasDuplicates: false } });
+    }
+    const result = await findPhoneDuplicates(phone);
+    res.json({ success: true, data: result });
+  })
+);
+
+router.get(
+  '/duplicates',
+  roleGuard('ADMIN'),
+  asyncHandler(async (_req: Request, res: Response) => {
+    const groups = await findDuplicateLeadGroups();
+    res.json({
+      success: true,
+      data: {
+        groupCount: groups.length,
+        duplicateCount: groups.reduce((sum, g) => sum + (g.count - 1), 0),
+        groups,
+      },
+    });
+  })
+);
+
+router.post(
+  '/merge',
+  roleGuard('ADMIN'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = z
+      .object({
+        primaryLeadId: z.string().uuid().optional(),
+        mergeLeadIds: z.array(z.string().uuid()).optional(),
+        mergeAll: z.boolean().optional(),
+      })
+      .parse(req.body);
+
+    if (body.mergeAll) {
+      const result = await mergeAllDuplicateLeads();
+      return res.json({ success: true, data: result });
+    }
+
+    if (!body.primaryLeadId || !body.mergeLeadIds?.length) {
+      return res.status(400).json({
+        success: false,
+        message: 'Birleştirme için ana lead ve en az bir mükerrer lead seçilmelidir',
+      });
+    }
+
+    const result = await mergeLeadsIntoPrimary(body.primaryLeadId, body.mergeLeadIds);
+    res.json({ success: true, data: result });
+  })
+);
+
+router.get(
   '/reminders',
   roleGuard('ADMIN', 'CALL_CENTER', 'SALES'),
   asyncHandler(async (_req: Request, res: Response) => {
@@ -263,37 +340,52 @@ router.post(
       return res.status(400).json({ success: false, message: 'Tekrar arama zamanı seçilmelidir' });
     }
 
-    const lead = await prisma.lead.create({
-      data: {
-        name: data.name.trim(),
-        phone: data.phone.trim(),
-        email: data.email || null,
-        source: data.source?.trim() || campaign?.channel || 'Diğer',
-        campaignId: campaignId || null,
-        status,
-        patientId: data.patientId || null,
-        description: data.description?.trim() || null,
-        callbackAt: data.callbackAt ? new Date(data.callbackAt) : null,
-        callbackNote: data.callbackNote || null,
-        utmSource: data.utmSource,
-        utmMedium: data.utmMedium,
-        utmCampaign: data.utmCampaign,
-        utmTerm: data.utmTerm,
-        utmContent: data.utmContent,
-        fbclid: data.fbclid,
-        gclid: data.gclid,
-        ttclid: data.ttclid,
-        landingPage: data.landingPage,
-        referrer: data.referrer,
-        externalId: data.externalId,
-        rawPayload: data.rawPayload,
-      },
-      include: { campaign: true, form: true },
+    if (!data.duplicateAction) {
+      const dups = await findPhoneDuplicates(data.phone);
+      if (dups.hasDuplicates) {
+        return res.status(409).json({
+          success: false,
+          code: 'DUPLICATE_PHONE',
+          message: 'Bu telefon numarası sistemde kayıtlı. Mevcut kayda yeni başvuru ekleyebilir veya yeni kayıt açabilirsiniz.',
+          data: { leads: dups.leads, patients: dups.patients },
+        });
+      }
+    }
+
+    const outcome = await createOrAttachLeadSubmission({
+      name: data.name,
+      phone: data.phone,
+      email: data.email || null,
+      source: data.source?.trim() || campaign?.channel || 'Diğer',
+      campaignId: campaignId || null,
+      status,
+      patientId: data.patientId || null,
+      description: data.description?.trim() || null,
+      callbackAt: data.callbackAt ? new Date(data.callbackAt) : null,
+      callbackNote: data.callbackNote || null,
+      utmSource: data.utmSource,
+      utmMedium: data.utmMedium,
+      utmCampaign: data.utmCampaign,
+      utmTerm: data.utmTerm,
+      utmContent: data.utmContent,
+      fbclid: data.fbclid,
+      gclid: data.gclid,
+      ttclid: data.ttclid,
+      landingPage: data.landingPage,
+      referrer: data.referrer,
+      externalId: data.externalId,
+      rawPayload: data.rawPayload,
+      changedById: req.user!.id,
+      forceNewLead: data.duplicateAction === 'create_new',
+      targetLeadId: data.duplicateAction === 'attach' ? data.targetLeadId || null : null,
     });
 
-    await recordLeadCreated(lead, req.user!.id);
-    const refreshed = await prisma.lead.findUnique({ where: { id: lead.id }, include: includeRelations });
-    res.status(201).json({ success: true, data: refreshed });
+    const refreshed = await prisma.lead.findUnique({ where: { id: outcome.lead.id }, include: includeRelations });
+    res.status(outcome.attached ? 200 : 201).json({
+      success: true,
+      data: refreshed,
+      meta: { created: outcome.created, attached: outcome.attached, submissionId: outcome.submission?.id || null },
+    });
   })
 );
 

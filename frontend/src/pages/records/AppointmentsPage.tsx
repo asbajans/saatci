@@ -4,6 +4,7 @@ import { api } from '../../lib/api';
 import { useAppStore } from '../../store/appStore';
 import { PatientPicker } from '../../components/PatientPicker';
 import { LeadPicker } from '../../components/LeadPicker';
+import { WhatsAppSendModal, type WhatsAppSendTarget } from '../../components/WhatsAppSendModal';
 import {
   Badge,
   Button,
@@ -181,6 +182,7 @@ export const AppointmentsPage: React.FC = () => {
     status: string;
     reason: string;
   } | null>(null);
+  const [waTarget, setWaTarget] = useState<WhatsAppSendTarget | null>(null);
 
   const canCreate = ['ADMIN', 'CALL_CENTER', 'SALES', 'BANKO'].includes(user?.role || '');
   const canArrive = ['ADMIN', 'CALL_CENTER', 'SALES', 'BANKO'].includes(user?.role || '');
@@ -765,7 +767,7 @@ export const AppointmentsPage: React.FC = () => {
           </div>
         )}
 
-        <div className="min-w-[280px] flex-1 md:max-w-md">
+        <div className="w-full sm:min-w-[260px] flex-1 md:max-w-md">
           <PatientPicker
             value={patientFilterId}
             onChange={(id) => {
@@ -794,13 +796,13 @@ export const AppointmentsPage: React.FC = () => {
           </div>
         )}
 
-        <Select value={scope} onChange={(e) => setScope(e.target.value)} className="max-w-[170px]">
+        <Select value={scope} onChange={(e) => setScope(e.target.value)} className="w-full sm:max-w-[170px]">
           <option value="">Tüm Zamanlar</option>
           <option value="today">Bugün</option>
           <option value="upcoming">Yaklaşan</option>
           <option value="past">Geçmiş</option>
         </Select>
-        <Select value={type} onChange={(e) => setType(e.target.value)} className="max-w-[170px]">
+        <Select value={type} onChange={(e) => setType(e.target.value)} className="w-full sm:max-w-[170px]">
           <option value="">Tüm Türler</option>
           {Object.entries(APPT_TYPE_LABEL).map(([key, label]) => (
             <option key={key} value={key}>
@@ -808,7 +810,7 @@ export const AppointmentsPage: React.FC = () => {
             </option>
           ))}
         </Select>
-        <Select value={status} onChange={(e) => setStatus(e.target.value)} className="max-w-[170px]">
+        <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-full sm:max-w-[170px]">
           <option value="">Tüm Durumlar</option>
           {Object.entries(APPT_STATUS_LABEL).map(([key, label]) => (
             <option key={key} value={key}>
@@ -816,7 +818,7 @@ export const AppointmentsPage: React.FC = () => {
             </option>
           ))}
         </Select>
-        <Select value={channel} onChange={(e) => setChannel(e.target.value)} className="max-w-[170px]">
+        <Select value={channel} onChange={(e) => setChannel(e.target.value)} className="w-full sm:max-w-[170px]">
           <option value="">Tüm Kanallar</option>
           {SOURCES.map((s) => (
             <option key={s} value={s}>
@@ -1207,7 +1209,21 @@ export const AppointmentsPage: React.FC = () => {
                     )}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <div className="flex justify-end gap-2">
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Button
+                        size="sm"
+                        variant="success"
+                        onClick={() =>
+                          setWaTarget({
+                            kind: 'appointment',
+                            id: a.id,
+                            label: `${person?.name || ''} ${person?.surname || ''}`.trim(),
+                            defaultMode: 'reminder',
+                          })
+                        }
+                      >
+                        WhatsApp
+                      </Button>
                       <Button size="sm" variant="secondary" onClick={() => openAppointment(a)}>
                         Aç
                       </Button>
@@ -1441,6 +1457,21 @@ export const AppointmentsPage: React.FC = () => {
                 İptal Et
               </Button>
             )}
+            {editingAppt && (
+              <Button
+                variant="success"
+                onClick={() =>
+                  setWaTarget({
+                    kind: 'appointment',
+                    id: editingAppt.id,
+                    label: `${editingAppt.patient?.name || editingAppt.lead?.name || ''}`,
+                    defaultMode: 'reminder',
+                  })
+                }
+              >
+                WhatsApp Gönder
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => setEditingAppt(null)}>
               Kapat
             </Button>
@@ -1639,6 +1670,7 @@ export const AppointmentsPage: React.FC = () => {
           </>
         )}
       </Modal>
+      <WhatsAppSendModal target={waTarget} onClose={() => setWaTarget(null)} />
     </div>
   );
 };

@@ -233,6 +233,7 @@ model User {
     devices             UserDevice[]
     notifications       Notification[]
     sipAccount          UserSipAccount?
+    completedTreatmentItems TreatmentItem[] @relation("TreatmentItemCompleter")
 }
 
 model DentistProfile {
@@ -302,6 +303,7 @@ model Patient {
   medicalRecord  MedicalRecord?
   treatmentPlans TreatmentPlan[]
   leads          Lead[]
+  submissions    LeadSubmission[]
   visits         PatientVisit[]
   doctorCommissions Commission[] @relation("DoctorCommissionPatient")
   salesCommissions  Commission[] @relation("SalesCommissionPatient")
@@ -359,6 +361,8 @@ model Appointment {
   procedureType  String?
   createdAt      DateTime          @default(now())
   notes          String?
+  waReminder24SentAt DateTime?
+  waReminder2SentAt  DateTime?
   visit          PatientVisit?
   treatmentRecords TreatmentRecord[]
   diagnoses      Diagnosis[]
@@ -464,6 +468,7 @@ model Lead {
   commissions    Commission[]
   statusHistory  LeadStatusHistory[]
   notes          LeadNote[]
+  submissions    LeadSubmission[]
   conversionEvents ConversionEvent[]
   contacts       Contact[]
   conversations  Conversation[]
@@ -491,6 +496,34 @@ model LeadNote {
   @@index([createdById])
 }
 
+model LeadSubmission {
+  id          String       @id @default(uuid()) @db.Uuid
+  leadId      String       @db.Uuid
+  lead        Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  patientId   String?      @db.Uuid
+  patient     Patient?     @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  name        String?
+  phone       String?
+  email       String?
+  source      String
+  campaignId  String?      @db.Uuid
+  campaign    Campaign?    @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  formId      String?      @db.Uuid
+  form        WebsiteForm? @relation(fields: [formId], references: [id], onDelete: SetNull)
+  externalId  String?
+  utmSource   String?
+  utmMedium   String?
+  utmCampaign String?
+  description String?
+  rawPayload  Json?
+  submittedAt DateTime     @default(now())
+  createdAt   DateTime     @default(now())
+
+  @@index([leadId, submittedAt])
+  @@index([patientId, submittedAt])
+  @@index([externalId])
+}
+
 model Campaign {
   id              String   @id @default(uuid())
   name            String
@@ -508,6 +541,7 @@ model Campaign {
   updatedAt       DateTime @updatedAt
 
   leads           Lead[]
+  submissions     LeadSubmission[]
   appointments    Appointment[]
   visits          PatientVisit[]
   plans           TreatmentPlan[]
@@ -537,6 +571,7 @@ model WebsiteForm {
   updatedAt      DateTime @updatedAt
 
   leads          Lead[]
+  submissions    LeadSubmission[]
 
   @@index([campaignId])
   @@index([isActive])
@@ -721,10 +756,15 @@ model TreatmentItem {
     discount    Decimal  @default(0)
     total       Decimal?
     stepOrder   Int      @default(1)
+    isCompleted Boolean  @default(false)
+    completedAt DateTime?
+    completedById String? @db.Uuid
+    completedBy User?    @relation("TreatmentItemCompleter", fields: [completedById], references: [id], onDelete: SetNull)
     treatmentRecords TreatmentRecord[]
 
     @@index([tariffItemId])
     @@index([serviceId])
+    @@index([completedById])
 }
 
 model Invoice {
@@ -1391,6 +1431,16 @@ model ClinicAutomationSettings {
   aiAfterHoursPrompt    String?
   aiAdsMaxDailyBudget   Decimal? @default(5000)
   aiAdsMaxBudgetStepPct Int      @default(30)
+  waReminderEnabled     Boolean  @default(false)
+  waReminderHoursBefore Int      @default(24)
+  waReminderSecondEnabled Boolean @default(false)
+  waReminderSecondHours Int      @default(2)
+  waClinicName          String?
+  waClinicAddress       String?
+  waClinicPhone         String?
+  waTemplateReminder    String?
+  waTemplateAppointment String?
+  waTemplateTreatmentPlan String?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 }

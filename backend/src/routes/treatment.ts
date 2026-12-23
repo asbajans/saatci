@@ -4,6 +4,7 @@ import { authMiddleware, roleGuard, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
 import { changePatientLeadStatuses } from '../lib/tracking';
 import { notifyRoles } from '../services/pushNotifications';
+import { buildTreatmentPlanWhatsAppText, sendTreatmentPlanWhatsApp } from '../services/whatsappMessaging';
 import { z } from 'zod';
 
 const router = Router();
@@ -73,7 +74,10 @@ const includeRelations = {
   doctor: { select: { id: true, name: true, role: true } },
   tariff: { select: { id: true, name: true, year: true } },
   campaign: { select: { id: true, name: true, channel: true } },
-  items: { orderBy: { stepOrder: 'asc' as const } },
+  items: {
+    include: { completedBy: { select: { id: true, name: true, role: true } } },
+    orderBy: { stepOrder: 'asc' as const },
+  },
   invoices: true,
 } as const;
 
@@ -350,6 +354,109 @@ router.patch(
       });
     }
     res.json({ success: true, data: plan });
+  })
+);
+
+router.patch(
+  '/:planId/items/:itemId/toggle',
+  roleGuard('ADMIN', 'DENTIST', 'SALES', 'BANKO'),
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const body = z
+      .object({
+        isCompleted: z.boolean().optional(),
+      })
+      .parse(req.body || {});
+
+    const existingItem = await prisma.treatmentItem.findFirst({
+      where: { id: req.params.itemId, planId: req.params.planId },
+      include: { plan: { select: { id: true, status: true } } },
+    });
+    if (!existingItem) {
+      return res.status(404).json({ success: false, message: 'Tedavi kalemi bulunamadı' });
+    }
+
+    const nextCompleted = body.isCompleted !== undefined ? body.isCompleted : !existingItem.isCompleted;
+
+    const updatedPlan = await prisma.$transaction(async (tx) => {
+      await tx.treatmentItem.update({
+        where: { id: existingItem.id },
+        data: {
+          isCompleted: nextCompleted,
+          completedAt: nextCompleted ? new Date() : null,
+          completedById: nextCompleted ? req.user!.id : null,
+        },
+      });
+
+      const allItems = await tx.treatmentItem.findMany({
+        where: { planId: req.params.planId },
+        select: { isCompleted: true },
+      });
+      const totalCount = allItems.length;
+      const completedCount = allItems.filter((i) => i.isCompleted).length;
+
+      let nextStatus = existingItem.plan.status;
+      if (totalCount > 0 && completedCount === totalCount && existingItem.plan.status !== 'COMPLETED') {
+        nextStatus = 'COMPLETED';
+      } else if (completedCount > 0 && completedCount < totalCount) {
+        if (existingItem.plan.status === 'APPROVED' || existingItem.plan.status === 'COMPLETED') {
+          nextStatus = 'IN_PROGRESS';
+        }
+      } else if (completedCount === 0 && existingItem.plan.status === 'COMPLETED') {
+        nextStatus = 'IN_PROGRESS';
+      }
+
+      if (nextStatus !== existingItem.plan.status) {
+        await tx.treatmentPlan.update({
+          where: { id: req.params.planId },
+          data: { status: nextStatus },
+        });
+      }
+
+      return tx.treatmentPlan.findUnique({
+        where: { id: req.params.planId },
+        include: includeRelations,
+      });
+    });
+
+    res.json({ success: true, data: updatedPlan });
+  })
+);
+
+router.get(
+  '/:id/whatsapp-preview',
+  roleGuard('ADMIN', 'SALES', 'BANKO', 'DENTIST'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const includeOnlyRemaining = String(req.query.includeOnlyRemaining || '') === 'true';
+    const preview = await buildTreatmentPlanWhatsAppText(req.params.id, { includeOnlyRemaining });
+    res.json({
+      success: true,
+      data: {
+        phone: preview.phone,
+        patientName: preview.patientName,
+        text: preview.text,
+      },
+    });
+  })
+);
+
+router.post(
+  '/:id/send-whatsapp',
+  roleGuard('ADMIN', 'SALES', 'BANKO', 'DENTIST'),
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const body = z
+      .object({
+        customMessage: z.string().max(4000).optional(),
+        includeOnlyRemaining: z.boolean().optional(),
+      })
+      .parse(req.body || {});
+
+    const result = await sendTreatmentPlanWhatsApp({
+      planId: req.params.id,
+      customMessage: body.customMessage,
+      includeOnlyRemaining: body.includeOnlyRemaining,
+      sentById: req.user!.id,
+    });
+    res.json({ success: true, data: result });
   })
 );
 

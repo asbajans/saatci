@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { getOklivaClientCredentials, recordUsage } from './oklivaLicense';
-import { resolveCampaignId, recordLeadCreated } from '../lib/tracking';
+import { resolveCampaignId } from '../lib/tracking';
+import { createOrAttachLeadSubmission } from '../lib/dedup';
 import { ingestMessage } from '../lib/messaging';
 
 export type MetaHubMode = 'LOCAL' | 'DUAL' | 'HUB';
@@ -559,24 +560,21 @@ export async function ingestHubLeadRecord(item: HubNormalizedLead): Promise<{ cr
     campaignId = await resolveCampaignId({ utmCampaign: item.campaignName || null });
   }
 
-  const lead = await prisma.lead.create({
-    data: {
-      name: String(item.name || '').trim() || 'Meta Lead',
-      phone,
-      email: item.email || null,
-      source: 'Meta Lead Ads',
-      externalId: leadgenId,
-      campaignId: campaignId || null,
-      status: 'NEW',
-      utmSource: item.platform || 'meta',
-      utmMedium: item.isOrganic ? 'organic' : 'paid',
-      utmCampaign: item.campaignName || null,
-      rawPayload: item as unknown as Prisma.InputJsonValue,
-    },
+  const outcome = await createOrAttachLeadSubmission({
+    name: String(item.name || '').trim() || 'Meta Lead',
+    phone,
+    email: item.email || null,
+    source: 'Meta Lead Ads',
+    externalId: leadgenId,
+    campaignId: campaignId || null,
+    status: 'NEW',
+    utmSource: item.platform || 'meta',
+    utmMedium: item.isOrganic ? 'organic' : 'paid',
+    utmCampaign: item.campaignName || null,
+    rawPayload: item as unknown as Prisma.InputJsonValue,
   });
 
-  await recordLeadCreated(lead);
-  return { created: true, leadId: lead.id };
+  return { created: outcome.created, leadId: outcome.lead.id };
 }
 
 export async function metaHubSyncLeadsToLocal(opts: { since?: string; limit?: number } = {}) {

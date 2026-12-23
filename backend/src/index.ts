@@ -33,6 +33,7 @@ import mobileRoutes from './routes/mobile';
 import { auditMiddleware } from './middleware/audit';
 import { startMetaLeadSyncJob } from './lib/metaSyncJob';
 import { startMessageOutboxWorker } from './services/channelProviders';
+import { startWhatsAppReminderJob } from './services/whatsappMessaging';
 import { startOklivaSyncJob } from './services/oklivaLicense';
 import { startPbxListeners } from './services/pbxService';
 import { startAppointmentReminderJob } from './services/pushNotifications';
@@ -127,6 +128,7 @@ async function start() {
     console.log(`Saatci CRM Backend running on http://localhost:${PORT}`);
     startMetaLeadSyncJob();
     startMessageOutboxWorker();
+    startWhatsAppReminderJob();
     startOklivaSyncJob();
     startAppointmentReminderJob();
     void startPbxListeners();

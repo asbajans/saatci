@@ -55,8 +55,11 @@ export const LeadsPage: React.FC = () => {
   const [cardForm, setCardForm] = useState({ name: '', phone: '', email: '', source: '', campaignId: '' });
   const [cardDescription, setCardDescription] = useState('');
   const [noteContent, setNoteContent] = useState('');
+  const [dupCheck, setDupCheck] = useState<{ leads: any[]; patients: any[] } | null>(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
 
   const canManage = ['ADMIN', 'CALL_CENTER', 'SALES'].includes(user?.role || '');
+  const isAdmin = user?.role === 'ADMIN';
 
   useEffect(() => {
     setPage(1);
@@ -122,6 +125,39 @@ export const LeadsPage: React.FC = () => {
     queryFn: async () => (await api.get('/users/staff')).data.data as any[],
   });
 
+  const { data: dupSummary, refetch: refetchDups } = useQuery({
+    queryKey: ['lead-duplicates'],
+    enabled: isAdmin,
+    queryFn: async () =>
+      (await api.get('/leads/duplicates')).data.data as {
+        groupCount: number;
+        duplicateCount: number;
+        groups: any[];
+      },
+  });
+
+  useEffect(() => {
+    if (!addOpen) {
+      setDupCheck(null);
+      return;
+    }
+    const phone = form.phone.trim();
+    if (phone.replace(/\D/g, '').length < 7) {
+      setDupCheck(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .get('/leads/check-duplicate', { params: { phone } })
+        .then((res) => {
+          const d = res.data.data;
+          setDupCheck(d?.hasDuplicates ? { leads: d.leads || [], patients: d.patients || [] } : null);
+        })
+        .catch(() => setDupCheck(null));
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [addOpen, form.phone]);
+
   const staffOptions = useMemo(
     () => staff.filter((s: any) => (apptForm.type === 'MEETING' ? s.role === 'SALES' : s.role === 'DENTIST')),
     [staff, apptForm.type]
@@ -130,6 +166,7 @@ export const LeadsPage: React.FC = () => {
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['leads'] });
     queryClient.invalidateQueries({ queryKey: ['lead-sources'] });
+    queryClient.invalidateQueries({ queryKey: ['lead-duplicates'] });
     queryClient.invalidateQueries({ queryKey: ['appointments'] });
     queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     queryClient.invalidateQueries({ queryKey: ['lead-reminders'] });
@@ -157,19 +194,50 @@ export const LeadsPage: React.FC = () => {
   });
 
   const createMutation = useMutation({
-    mutationFn: async () => {
-      await api.post('/leads', {
-        name: form.name,
-        phone: form.phone,
-        email: form.email || undefined,
-        source: form.source,
-        campaignId: form.campaignId || undefined,
-      });
+    mutationFn: async (opts?: { duplicateAction?: 'attach' | 'create_new'; targetLeadId?: string }) => {
+      return (
+        await api.post('/leads', {
+          name: form.name,
+          phone: form.phone,
+          email: form.email || undefined,
+          source: form.source,
+          campaignId: form.campaignId || undefined,
+          duplicateAction: opts?.duplicateAction,
+          targetLeadId: opts?.targetLeadId,
+        })
+      ).data;
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       invalidate();
       setAddOpen(false);
+      setDupCheck(null);
       setForm({ ...emptyLead });
+      if (res?.meta?.attached) {
+        alert('Yeni başvuru mevcut lead kaydının altına eklendi.');
+      }
+    },
+    onError: (err: any) => {
+      const resp = err?.response?.data;
+      if (resp?.code === 'DUPLICATE_PHONE') {
+        setDupCheck({
+          leads: resp?.data?.leads || [],
+          patients: resp?.data?.patients || [],
+        });
+        return;
+      }
+      alert(apiError(err));
+    },
+  });
+
+  const mergeMutation = useMutation({
+    mutationFn: async (payload: { primaryLeadId?: string; mergeLeadIds?: string[]; mergeAll?: boolean }) => {
+      return (await api.post('/leads/merge', payload)).data.data;
+    },
+    onSuccess: (res: any) => {
+      invalidate();
+      refetchDups();
+      const count = res?.mergedLeads ?? res?.mergedCount ?? 0;
+      alert(`${count} mükerrer lead veri kaybı olmadan birleştirildi.`);
     },
     onError: (err) => alert(apiError(err)),
   });
@@ -324,8 +392,28 @@ export const LeadsPage: React.FC = () => {
       <PageHeader
         title="Lead Yönetimi"
         subtitle="Reklam ve iletişim kanallarından gelen potansiyel hastalar"
-        action={canManage ? <Button onClick={() => setAddOpen(true)}>+ Yeni Lead</Button> : undefined}
+        action={
+          <div className="flex flex-wrap gap-2">
+            {isAdmin && (dupSummary?.groupCount ?? 0) > 0 && (
+              <Button variant="secondary" onClick={() => setMergeOpen(true)}>
+                Mükerrerleri Birleştir ({dupSummary?.duplicateCount})
+              </Button>
+            )}
+            {canManage && <Button onClick={() => setAddOpen(true)}>+ Yeni Lead</Button>}
+          </div>
+        }
       />
+
+      {isAdmin && (dupSummary?.groupCount ?? 0) > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span>
+            Sistemde aynı telefon numarasına sahip <strong>{dupSummary?.groupCount} grup</strong> ({dupSummary?.duplicateCount} mükerrer lead) tespit edildi.
+          </span>
+          <Button size="sm" onClick={() => setMergeOpen(true)}>
+            İncele ve Birleştir
+          </Button>
+        </div>
+      )}
 
       <Card className="p-4">
         <div className="flex flex-wrap items-end gap-3">
@@ -406,6 +494,11 @@ export const LeadsPage: React.FC = () => {
                       Hasta: {lead.patient.hastaNo}
                     </p>
                   )}
+                  {(lead._count?.submissions ?? 0) > 1 && (
+                    <div className="mt-1">
+                      <Badge tone="violet">{lead._count.submissions} başvuru</Badge>
+                    </div>
+                  )}
                   {lead.visits?.[0] && (
                     <p className="text-xs text-slate-400 font-mono">Geliş: {lead.visits[0].protokolNo}</p>
                   )}
@@ -444,7 +537,7 @@ export const LeadsPage: React.FC = () => {
                 </td>
                 <td className="px-4 py-3 text-slate-500">{dateOnly(lead.createdAt)}</td>
                 <td className="px-4 py-3">
-                  <div className="flex items-center justify-end gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
                     <Button
                       size="sm"
                       variant={hasCardContent(lead) ? 'success' : 'secondary'}
@@ -536,16 +629,46 @@ export const LeadsPage: React.FC = () => {
 
       <Modal
         open={addOpen}
-        onClose={() => setAddOpen(false)}
+        onClose={() => {
+          setAddOpen(false);
+          setDupCheck(null);
+        }}
         title="Yeni Lead"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setAddOpen(false)}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setAddOpen(false);
+                setDupCheck(null);
+              }}
+            >
               Vazgeç
             </Button>
-            <Button onClick={() => createMutation.mutate()} disabled={createMutation.isPending}>
-              Kaydet
-            </Button>
+            {dupCheck?.leads?.length ? (
+              <>
+                <Button
+                  variant="secondary"
+                  onClick={() => createMutation.mutate({ duplicateAction: 'create_new' })}
+                  disabled={createMutation.isPending}
+                >
+                  Ayrı Yeni Lead Aç
+                </Button>
+                <Button
+                  variant="success"
+                  onClick={() =>
+                    createMutation.mutate({ duplicateAction: 'attach', targetLeadId: dupCheck.leads[0].id })
+                  }
+                  disabled={createMutation.isPending}
+                >
+                  Mevcut Kayda Başvuru Ekle
+                </Button>
+              </>
+            ) : (
+              <Button onClick={() => createMutation.mutate(undefined)} disabled={createMutation.isPending}>
+                Kaydet
+              </Button>
+            )}
           </>
         }
       >
@@ -553,7 +676,7 @@ export const LeadsPage: React.FC = () => {
           <Field label="Ad Soyad *">
             <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </Field>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="Telefon *">
               <Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
             </Field>
@@ -561,7 +684,7 @@ export const LeadsPage: React.FC = () => {
               <Input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
             </Field>
           </div>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Field label="Kaynak">
               <Select value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value })}>
                 {SOURCES.map((s) => (
@@ -582,6 +705,45 @@ export const LeadsPage: React.FC = () => {
               </Select>
             </Field>
           </div>
+          {dupCheck && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-2">
+              <p className="font-semibold">
+                Dikkat: Bu telefon numarası sistemde kayıtlı! Başvuruyu kaybetmemek için mevcut kayda ekleyebilirsiniz.
+              </p>
+              {dupCheck.leads.map((l: any) => (
+                <div key={l.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-white/80 px-2.5 py-1.5 border border-amber-200">
+                  <div>
+                    <span className="font-semibold text-slate-800">{l.name}</span> · {l.phone} · {l.source} ({LEAD_STATUS_LABEL[l.status] || l.status})
+                    {l._count?.submissions > 0 && <span className="ml-1 text-violet-700">· {l._count.submissions} başvuru</span>}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setAddOpen(false);
+                        openCard(l.id);
+                      }}
+                    >
+                      Mevcut Kaydı Aç
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="success"
+                      onClick={() => createMutation.mutate({ duplicateAction: 'attach', targetLeadId: l.id })}
+                    >
+                      Bu Kayda Ekle
+                    </Button>
+                  </div>
+                </div>
+              ))}
+              {dupCheck.patients.map((p: any) => (
+                <div key={p.id} className="rounded bg-emerald-50 px-2.5 py-1.5 border border-emerald-200 text-emerald-900">
+                  Kayıtlı Hasta: <strong>{p.name} {p.surname}</strong> ({p.hastaNo}) · {p.phone}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </Modal>
 
@@ -604,7 +766,7 @@ export const LeadsPage: React.FC = () => {
           Lead hasta kaydına dönüşmeden randevu alabilir. Kanal: <strong>{apptLead?.source}</strong>, kampanya:{' '}
           <strong>{apptLead?.campaign?.name || '-'}</strong>
         </p>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Field label="Randevu Türü">
             <Select
               value={apptForm.type}
@@ -693,7 +855,7 @@ export const LeadsPage: React.FC = () => {
         <p className="text-sm text-slate-500">
           Lead bilgileriyle hasta kaydı oluşturulacak. Hasta numarası otomatik atanır.
         </p>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Field label="TC Kimlik No *">
             <Input value={convertForm.tc} onChange={(e) => setConvertForm({ ...convertForm, tc: e.target.value })} maxLength={11} />
           </Field>
@@ -823,6 +985,39 @@ export const LeadsPage: React.FC = () => {
 
             <div className="border-t border-slate-100 pt-4">
               <h4 className="mb-2 text-sm font-semibold text-slate-700">
+                Başvurular / Talepler ({cardLead.submissions?.length || 1})
+              </h4>
+              {cardLead.submissions?.length ? (
+                <div className="max-h-[200px] space-y-2 overflow-y-auto">
+                  {cardLead.submissions.map((sub: any) => (
+                    <div key={sub.id} className="rounded-lg border border-violet-200 bg-violet-50/50 p-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone="violet">{sub.source}</Badge>
+                          {sub.campaign?.name && <Badge tone="blue">{sub.campaign.name}</Badge>}
+                          {sub.form?.name && <span className="text-slate-600">{sub.form.name}</span>}
+                        </div>
+                        <span className="text-slate-500">{dateTime(sub.submittedAt)}</span>
+                      </div>
+                      {(sub.name || sub.email || sub.description) && (
+                        <p className="mt-1 text-slate-600">
+                          {sub.name ? `${sub.name}` : ''}
+                          {sub.email ? ` · ${sub.email}` : ''}
+                          {sub.description ? ` — ${sub.description}` : ''}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  İlk başvuru: {cardLead.source} · {dateTime(cardLead.createdAt)}
+                </p>
+              )}
+            </div>
+
+            <div className="border-t border-slate-100 pt-4">
+              <h4 className="mb-2 text-sm font-semibold text-slate-700">
                 Notlar ({cardLead.notes?.length || 0})
               </h4>
               <div className="max-h-[240px] space-y-2 overflow-y-auto">
@@ -861,6 +1056,88 @@ export const LeadsPage: React.FC = () => {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={mergeOpen}
+        onClose={() => setMergeOpen(false)}
+        title="Mükerrer Lead Kayıtlarını Birleştir"
+        wide
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setMergeOpen(false)}>
+              Kapat
+            </Button>
+            {(dupSummary?.groupCount ?? 0) > 0 && (
+              <Button
+                variant="success"
+                disabled={mergeMutation.isPending}
+                onClick={() => {
+                  if (window.confirm(`${dupSummary?.groupCount} gruptaki tüm mükerrer lead kayıtları birleştirilecek. Hiçbir başvuru, not veya randevu silinmez. Onaylıyor musunuz?`)) {
+                    mergeMutation.mutate({ mergeAll: true });
+                  }
+                }}
+              >
+                {mergeMutation.isPending ? 'Birleştiriliyor...' : 'Tümünü Güvenle Birleştir'}
+              </Button>
+            )}
+          </>
+        }
+      >
+        {!dupSummary?.groups?.length ? (
+          <Empty title="Mükerrer kayıt bulunamadı" hint="Tüm lead telefon numaraları benzersiz." />
+        ) : (
+          <div className="space-y-3">
+            <p className="text-xs text-slate-500">
+              Birleştirme sırasında tüm mükerrer kayıtlar ana kaydın altında <strong>Başvuru</strong> olarak saklanır; notlar, randevular, gelişler ve mesaj geçmişleri ana kayda taşınır.
+            </p>
+            {dupSummary.groups.map((group: any) => {
+              const primaryId = group.suggestedPrimaryId;
+              const mergeIds = group.leads.filter((l: any) => l.id !== primaryId).map((l: any) => l.id);
+              return (
+                <div key={group.phoneKey} className="rounded-xl border border-slate-200 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-sm text-slate-900">
+                      Telefon: {group.phoneKey} <Badge tone="amber">{group.count} kayıt</Badge>
+                    </span>
+                    <Button
+                      size="sm"
+                      disabled={mergeMutation.isPending}
+                      onClick={() => mergeMutation.mutate({ primaryLeadId: primaryId, mergeLeadIds: mergeIds })}
+                    >
+                      Bu Grubu Birleştir
+                    </Button>
+                  </div>
+                  <div className="space-y-1">
+                    {group.leads.map((l: any) => (
+                      <div
+                        key={l.id}
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
+                          l.id === primaryId
+                            ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                            : 'bg-slate-50 border border-slate-100 text-slate-700'
+                        }`}
+                      >
+                        <span>
+                          <strong>{l.name}</strong> · {l.source} · {dateOnly(l.createdAt)}
+                          {l.patient ? ` · Hasta: ${l.patient.hastaNo}` : ''}
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <Badge tone={l.id === primaryId ? 'green' : 'slate'}>
+                            {l.id === primaryId ? 'Ana Kayıt' : 'Birleşecek'}
+                          </Badge>
+                          <span className="text-slate-500">
+                            {l._count?.appointments || 0} rnd · {l._count?.notes || 0} not
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </Modal>
