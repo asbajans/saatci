@@ -462,6 +462,7 @@ model Lead {
   callbackNote   String?
   description    String?
   createdAt      DateTime    @default(now())
+  lastSubmittedAt DateTime   @default(now())
 
   appointments   Appointment[]
   visits         PatientVisit[]
@@ -480,6 +481,7 @@ model Lead {
   @@index([formId])
   @@index([externalId])
   @@index([createdAt])
+  @@index([lastSubmittedAt])
   @@index([status, callbackAt])
 }
 

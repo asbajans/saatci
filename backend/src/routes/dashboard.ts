@@ -65,9 +65,9 @@ router.get(
       prisma.treatmentPlan.groupBy({ by: ['status'], _count: { _all: true } }),
       prisma.invoice.findMany({ select: { amount: true, paidAmount: true, paidAt: true } }),
       prisma.lead.findMany({
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ lastSubmittedAt: 'desc' }, { createdAt: 'desc' }],
         take: 5,
-        include: { campaign: true },
+        include: { campaign: true, _count: { select: { submissions: true } } },
       }),
       prisma.appointment.count({
         where: {

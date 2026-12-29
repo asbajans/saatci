@@ -142,7 +142,7 @@ router.get(
                 { status: 'CALLBACK', callbackAt: { lte: end } },
               ],
             },
-            orderBy: [{ createdAt: 'desc' }],
+            orderBy: [{ lastSubmittedAt: 'desc' }, { createdAt: 'desc' }],
             take: 5,
           })
         : Promise.resolve([]),

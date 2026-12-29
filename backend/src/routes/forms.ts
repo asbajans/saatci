@@ -83,7 +83,7 @@ router.get(
     const forms = await prisma.websiteForm.findMany({
       include: {
         campaign: { select: { id: true, name: true, channel: true } },
-        _count: { select: { leads: true } },
+        _count: { select: { leads: true, submissions: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -262,7 +262,7 @@ publicFormsRouter.post(
       success: true,
       message: form.successMessage || 'Başvurunuz alındı.',
       redirectUrl: form.redirectUrl,
-      data: { leadId: lead.id },
+      data: { leadId: lead.id, attached: outcome.attached, submissionId: outcome.submission?.id },
     });
   })
 );

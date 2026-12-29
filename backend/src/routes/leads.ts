@@ -132,29 +132,69 @@ router.get(
   asyncHandler(async (req: Request, res: Response) => {
     const params = leadsQuerySchema.parse(req.query);
     const where: Prisma.LeadWhereInput = {};
+    const andConditions: Prisma.LeadWhereInput[] = [];
 
     if (params.status) where.status = params.status;
-    if (params.source) where.source = params.source;
-    if (params.campaignId) where.campaignId = params.campaignId;
+    if (params.source) {
+      andConditions.push({
+        OR: [
+          { source: params.source },
+          { submissions: { some: { source: params.source } } },
+        ],
+      });
+    }
+    if (params.campaignId) {
+      andConditions.push({
+        OR: [
+          { campaignId: params.campaignId },
+          { submissions: { some: { campaignId: params.campaignId } } },
+        ],
+      });
+    }
 
     const from = params.dateFrom ? new Date(params.dateFrom) : undefined;
     const to = params.dateTo ? new Date(params.dateTo) : undefined;
-    if ((from && !Number.isNaN(from.getTime())) || (to && !Number.isNaN(to.getTime()))) {
-      where.createdAt = {
-        ...(from && !Number.isNaN(from.getTime()) ? { gte: from } : {}),
-        ...(to && !Number.isNaN(to.getTime()) ? { lte: to } : {}),
+    const hasValidFrom = Boolean(from && !Number.isNaN(from.getTime()));
+    const hasValidTo = Boolean(to && !Number.isNaN(to.getTime()));
+    if (hasValidFrom || hasValidTo) {
+      const range: Prisma.DateTimeFilter = {
+        ...(hasValidFrom && from ? { gte: from } : {}),
+        ...(hasValidTo && to ? { lte: to } : {}),
       };
+      andConditions.push({
+        OR: [
+          { createdAt: range },
+          { lastSubmittedAt: range },
+          { submissions: { some: { submittedAt: range } } },
+        ],
+      });
     }
 
     if (params.q) {
       const phoneChunks = phoneSearchChunks(params.q);
-      where.OR = [
-        { name: { contains: params.q, mode: 'insensitive' } },
-        { email: { contains: params.q, mode: 'insensitive' } },
-        phoneChunks.length
-          ? { AND: phoneChunks.map((chunk) => ({ phone: { contains: chunk } })) }
-          : { phone: { contains: params.q } },
-      ];
+      andConditions.push({
+        OR: [
+          { name: { contains: params.q, mode: 'insensitive' } },
+          { email: { contains: params.q, mode: 'insensitive' } },
+          phoneChunks.length
+            ? { AND: phoneChunks.map((chunk) => ({ phone: { contains: chunk } })) }
+            : { phone: { contains: params.q } },
+          {
+            submissions: {
+              some: {
+                OR: [
+                  { name: { contains: params.q, mode: 'insensitive' } },
+                  { email: { contains: params.q, mode: 'insensitive' } },
+                ],
+              },
+            },
+          },
+        ],
+      });
+    }
+
+    if (andConditions.length > 0) {
+      where.AND = andConditions;
     }
 
     const paginated = params.page !== undefined || params.pageSize !== undefined;
@@ -162,7 +202,7 @@ router.get(
       const leads = await prisma.lead.findMany({
         where,
         include: includeRelations,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ lastSubmittedAt: 'desc' }, { createdAt: 'desc' }],
       });
       return res.json({ success: true, data: leads });
     }
@@ -173,7 +213,7 @@ router.get(
     const leads = await prisma.lead.findMany({
       where,
       include: includeRelations,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ lastSubmittedAt: 'desc' }, { createdAt: 'desc' }],
       ...(pageSize === 'all' ? {} : { skip: (page - 1) * pageSize, take: pageSize }),
     });
 
@@ -193,12 +233,20 @@ router.get(
 router.get(
   '/sources',
   asyncHandler(async (_req: Request, res: Response) => {
-    const rows = await prisma.lead.findMany({
-      distinct: ['source'],
-      select: { source: true },
-      orderBy: { source: 'asc' },
-    });
-    res.json({ success: true, data: rows.map((row) => row.source).filter(Boolean) });
+    const [leadRows, subRows] = await Promise.all([
+      prisma.lead.findMany({
+        distinct: ['source'],
+        select: { source: true },
+      }),
+      prisma.leadSubmission.findMany({
+        distinct: ['source'],
+        select: { source: true },
+      }),
+    ]);
+    const uniqueSources = Array.from(
+      new Set([...leadRows, ...subRows].map((row) => row.source).filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b));
+    res.json({ success: true, data: uniqueSources });
   })
 );
 

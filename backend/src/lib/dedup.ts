@@ -1,6 +1,6 @@
 import { Prisma, LeadStatus } from '@prisma/client';
 import { prisma } from './prisma';
-import { recordLeadCreated, resolveCampaignId } from './tracking';
+import { recordLeadCreated, recordLeadSubmissionAttached, resolveCampaignId } from './tracking';
 
 export function normalizePhoneKey(raw?: string | null): string {
   if (!raw) return '';
@@ -167,6 +167,7 @@ export async function createOrAttachLeadSubmission(input: CreateOrAttachLeadInpu
     email: string | null;
     patientId: string | null;
     campaignId: string | null;
+    formId: string | null;
     description: string | null;
     status: LeadStatus;
   } | null = null;
@@ -180,6 +181,7 @@ export async function createOrAttachLeadSubmission(input: CreateOrAttachLeadInpu
         email: true,
         patientId: true,
         campaignId: true,
+        formId: true,
         description: true,
         status: true,
       },
@@ -195,6 +197,7 @@ export async function createOrAttachLeadSubmission(input: CreateOrAttachLeadInpu
         email: true,
         patientId: true,
         campaignId: true,
+        formId: true,
         description: true,
         status: true,
       },
@@ -202,6 +205,7 @@ export async function createOrAttachLeadSubmission(input: CreateOrAttachLeadInpu
   }
 
   if (targetLead) {
+    const submittedAt = new Date();
     const result = await prisma.$transaction(async (tx) => {
       // Ensure existing lead has an initial submission snapshot if none exist yet
       const existingCount = await tx.leadSubmission.count({ where: { leadId: targetLead!.id } });
@@ -246,16 +250,21 @@ export async function createOrAttachLeadSubmission(input: CreateOrAttachLeadInpu
           utmCampaign: input.utmCampaign || null,
           description: input.description?.trim() || null,
           rawPayload: input.rawPayload ?? undefined,
-          submittedAt: new Date(),
+          submittedAt,
         },
       });
 
       const updatedLead = await tx.lead.update({
         where: { id: targetLead!.id },
         data: {
+          lastSubmittedAt: submittedAt,
           ...(!targetLead!.email && cleanEmail ? { email: cleanEmail } : {}),
           ...(!targetLead!.patientId && linkedPatientId ? { patientId: linkedPatientId } : {}),
           ...(!targetLead!.campaignId && campaignId ? { campaignId } : {}),
+          ...(!targetLead!.formId && input.formId ? { formId: input.formId } : {}),
+          ...(!targetLead!.description && input.description?.trim()
+            ? { description: input.description.trim() }
+            : {}),
           ...(input.callbackAt ? { callbackAt: input.callbackAt } : {}),
           ...(input.callbackNote !== undefined ? { callbackNote: input.callbackNote } : {}),
         },
@@ -265,10 +274,12 @@ export async function createOrAttachLeadSubmission(input: CreateOrAttachLeadInpu
       return { lead: updatedLead, submission };
     });
 
+    await recordLeadSubmissionAttached(result.lead, result.submission, input.changedById);
     return { lead: result.lead, submission: result.submission, created: false, attached: true };
   }
 
   // Otherwise create a brand new Lead + initial LeadSubmission
+  const now = new Date();
   const created = await prisma.$transaction(async (tx) => {
     const lead = await tx.lead.create({
       data: {
@@ -295,6 +306,8 @@ export async function createOrAttachLeadSubmission(input: CreateOrAttachLeadInpu
         landingPage: input.landingPage || null,
         referrer: input.referrer || null,
         rawPayload: input.rawPayload ?? undefined,
+        createdAt: now,
+        lastSubmittedAt: now,
       },
       include: { campaign: true, form: true },
     });
@@ -315,7 +328,7 @@ export async function createOrAttachLeadSubmission(input: CreateOrAttachLeadInpu
         utmCampaign: input.utmCampaign || null,
         description: input.description?.trim() || null,
         rawPayload: input.rawPayload ?? undefined,
-        submittedAt: lead.createdAt,
+        submittedAt: now,
       },
     });
 
@@ -430,8 +443,13 @@ export async function mergeLeadsIntoPrimary(primaryLeadId: string, mergeLeadIds:
 
     const backfill: Prisma.LeadUpdateInput = {};
     let resolvedPatientId = primary.patientId;
+    let latestActivity =
+      primary.lastSubmittedAt > primary.createdAt ? primary.lastSubmittedAt : primary.createdAt;
 
     for (const dup of duplicates) {
+      if (dup.lastSubmittedAt > latestActivity) latestActivity = dup.lastSubmittedAt;
+      if (dup.createdAt > latestActivity) latestActivity = dup.createdAt;
+
       // Preserve duplicate lead as a LeadSubmission if it has no submissions of its own
       const dupSubCount = await tx.leadSubmission.count({ where: { leadId: dup.id } });
       if (dupSubCount === 0) {
@@ -488,6 +506,10 @@ export async function mergeLeadsIntoPrimary(primaryLeadId: string, mergeLeadIds:
     await tx.contact.updateMany({ where: { leadId: { in: dupIds } }, data: { leadId: primary.id } });
     await tx.conversation.updateMany({ where: { leadId: { in: dupIds } }, data: { leadId: primary.id } });
     await tx.callLog.updateMany({ where: { leadId: { in: dupIds } }, data: { leadId: primary.id } });
+
+    if (latestActivity > primary.lastSubmittedAt) {
+      backfill.lastSubmittedAt = latestActivity;
+    }
 
     if (Object.keys(backfill).length > 0) {
       await tx.lead.update({ where: { id: primary.id }, data: backfill });

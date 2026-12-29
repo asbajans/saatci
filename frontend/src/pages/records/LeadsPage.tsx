@@ -479,7 +479,21 @@ export const LeadsPage: React.FC = () => {
         ) : (
           <>
             <Table head={['Ad', 'Telefon', 'Kaynak', 'Kampanya', 'Durum', 'Son Randevu', 'Kayıt', 'İşlem']}>
-              {leads.map((lead: any) => (
+              {leads.map((lead: any) => {
+                const latestSubmission = lead.submissions?.[0];
+                const hasMultipleSubmissions = (lead._count?.submissions ?? 0) > 1;
+                const latestActivityAt = lead.lastSubmittedAt || lead.createdAt;
+                const showInitialDate =
+                  hasMultipleSubmissions &&
+                  lead.lastSubmittedAt &&
+                  dateOnly(lead.lastSubmittedAt) !== dateOnly(lead.createdAt);
+                const showLatestSubSummary =
+                  hasMultipleSubmissions &&
+                  latestSubmission &&
+                  ((latestSubmission.name && latestSubmission.name !== lead.name) ||
+                    latestSubmission.source !== lead.source);
+
+                return (
               <tr key={lead.id} className="hover:bg-slate-50">
                 <td className="px-4 py-3">
                   <button
@@ -494,9 +508,14 @@ export const LeadsPage: React.FC = () => {
                       Hasta: {lead.patient.hastaNo}
                     </p>
                   )}
-                  {(lead._count?.submissions ?? 0) > 1 && (
-                    <div className="mt-1">
+                  {hasMultipleSubmissions && (
+                    <div className="mt-1 space-y-0.5">
                       <Badge tone="violet">{lead._count.submissions} başvuru</Badge>
+                      {showLatestSubSummary && (
+                        <p className="text-xs text-violet-700">
+                          Son: {latestSubmission.name || lead.name} · {latestSubmission.source}
+                        </p>
+                      )}
                     </div>
                   )}
                   {lead.visits?.[0] && (
@@ -535,7 +554,14 @@ export const LeadsPage: React.FC = () => {
                     <span className="text-xs text-slate-400">Randevu yok</span>
                   )}
                 </td>
-                <td className="px-4 py-3 text-slate-500">{dateOnly(lead.createdAt)}</td>
+                <td className="px-4 py-3 text-slate-500">
+                  <div>{dateOnly(latestActivityAt)}</div>
+                  {showInitialDate ? (
+                    <p className="text-xs text-slate-400 mt-0.5">İlk: {dateOnly(lead.createdAt)}</p>
+                  ) : hasMultipleSubmissions && lead.lastSubmittedAt ? (
+                    <p className="text-xs text-slate-400 mt-0.5">Son: {dateTime(lead.lastSubmittedAt)}</p>
+                  ) : null}
+                </td>
                 <td className="px-4 py-3">
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     <Button
@@ -584,7 +610,8 @@ export const LeadsPage: React.FC = () => {
                   </div>
                 </td>
               </tr>
-              ))}
+                );
+              })}
             </Table>
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3">
               <p className="text-sm text-slate-500">
@@ -955,6 +982,11 @@ export const LeadsPage: React.FC = () => {
               <Field label="Kayıt Tarihi">
                 <p className="py-1 font-medium text-slate-800">{dateTime(cardLead.createdAt)}</p>
               </Field>
+              {cardLead.lastSubmittedAt && cardLead.lastSubmittedAt !== cardLead.createdAt && (
+                <Field label="Son Başvuru">
+                  <p className="py-1 font-medium text-violet-700">{dateTime(cardLead.lastSubmittedAt)}</p>
+                </Field>
+              )}
             </div>
 
             {cardLead.patient && (

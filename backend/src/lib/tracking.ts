@@ -603,6 +603,44 @@ export async function recordLeadCreated(
   });
 }
 
+export async function recordLeadSubmissionAttached(
+  lead: {
+    id: string;
+    status: LeadStatus;
+    campaignId: string | null;
+    name: string;
+    phone: string;
+  },
+  submission: {
+    name: string | null;
+    source: string;
+    campaignId: string | null;
+  },
+  changedById?: string | null
+) {
+  const subName = submission.name?.trim();
+  const nameSuffix = subName && subName !== lead.name ? ` · ${subName}` : '';
+  await prisma.leadStatusHistory.create({
+    data: {
+      leadId: lead.id,
+      campaignId: submission.campaignId ?? lead.campaignId,
+      fromStatus: lead.status,
+      toStatus: lead.status,
+      changedById: changedById || null,
+      note: `Yeni başvuru alındı (${submission.source}${nameSuffix})`,
+    },
+  });
+
+  void notifyRoles({
+    roles: ['ADMIN', 'CALL_CENTER', 'SALES'],
+    excludeUserId: changedById || null,
+    type: 'NEW_LEAD',
+    title: 'Mevcut Lead — Yeni Başvuru',
+    body: `${subName || lead.name} · ${lead.phone} (${submission.source})`,
+    data: { screen: 'lead', leadId: lead.id },
+  });
+}
+
 export async function changeLeadStatus(params: {
   leadId: string;
   status: LeadStatus;
