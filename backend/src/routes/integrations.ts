@@ -156,6 +156,17 @@ router.get(
 
 router.use(roleGuard('ADMIN'));
 
+const waCategoryConfigSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    dailyQuota: z.coerce.number().int().min(0).max(1000000).optional(),
+    monthlyQuota: z.coerce.number().int().min(0).max(10000000).optional(),
+    metaTemplateName: z.string().max(200).optional(),
+    metaTemplateLang: z.string().max(20).optional(),
+    allowOutside24h: z.boolean().optional(),
+  })
+  .optional();
+
 router.put(
   '/whatsapp-templates',
   asyncHandler(async (req: Request, res: Response) => {
@@ -171,6 +182,14 @@ router.put(
         waTemplateReminder: z.string().max(3000).nullable().optional(),
         waTemplateAppointment: z.string().max(3000).nullable().optional(),
         waTemplateTreatmentPlan: z.string().max(3000).nullable().optional(),
+        waDefaultApiChannelId: z.string().uuid().nullable().optional(),
+        waApiCategoriesConfig: z
+          .object({
+            UTILITY: waCategoryConfigSchema,
+            AUTHENTICATION: waCategoryConfigSchema,
+            MARKETING: waCategoryConfigSchema,
+          })
+          .optional(),
       })
       .parse(req.body || {});
     const updated = await saveWhatsAppTemplateSettings(body);
@@ -185,6 +204,8 @@ router.post(
       .object({
         phone: z.string().min(7),
         text: z.string().min(1).max(4000),
+        channelId: z.string().uuid().optional().nullable(),
+        category: z.enum(['UTILITY', 'AUTHENTICATION', 'MARKETING']).optional(),
       })
       .parse(req.body || {});
     const result = await sendDirectWhatsAppMessage({
@@ -192,6 +213,8 @@ router.post(
       text: body.text,
       contactName: 'Test Alıcısı',
       sentById: (req as Request & { user?: { id: string } }).user?.id || null,
+      channelId: body.channelId || null,
+      category: body.category || 'UTILITY',
     });
     res.json({ success: true, data: result });
   })

@@ -666,26 +666,55 @@ export async function markConversationRead(params: {
   return result.count;
 }
 
+export type WhatsAppTemplatePayload = {
+  name: string;
+  languageCode?: string;
+  bodyParams?: string[];
+};
+
 async function postGraphMessage(params: {
   channel: MessagingChannel;
   recipientId: string;
   text: string;
   accessToken: string;
   externalId: string;
+  template?: WhatsAppTemplatePayload;
 }) {
   const path = `${encodeURIComponent(params.externalId)}/messages`;
   if (params.channel.type === 'WHATSAPP') {
+    const body = params.template?.name
+      ? {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: phoneDigits(params.recipientId),
+          type: 'template',
+          template: {
+            name: params.template.name,
+            language: { code: params.template.languageCode || 'tr' },
+            ...(params.template.bodyParams?.length
+              ? {
+                  components: [
+                    {
+                      type: 'body',
+                      parameters: params.template.bodyParams.map((t) => ({ type: 'text', text: String(t) })),
+                    },
+                  ],
+                }
+              : {}),
+          },
+        }
+      : {
+          messaging_product: 'whatsapp',
+          recipient_type: 'individual',
+          to: phoneDigits(params.recipientId),
+          type: 'text',
+          text: { preview_url: true, body: params.text },
+        };
     const response = await graphRequest<any>({
       method: 'POST',
       path,
       accessToken: params.accessToken,
-      body: {
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to: phoneDigits(params.recipientId),
-        type: 'text',
-        text: { preview_url: true, body: params.text },
-      },
+      body,
       timeoutMs: 20000,
     });
     return {
@@ -732,6 +761,7 @@ export async function sendGraphMessage(params: {
   channel: MessagingChannel;
   recipientId: string;
   text: string;
+  template?: WhatsAppTemplatePayload;
 }) {
   const credentials = await resolveChannelCredentials(params.channel);
   const tokens = credentials.tokens.length
@@ -754,6 +784,7 @@ export async function sendGraphMessage(params: {
         text: params.text,
         accessToken,
         externalId: credentials.externalId,
+        template: params.template,
       });
     } catch (error) {
       lastError = error;

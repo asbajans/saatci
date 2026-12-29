@@ -234,6 +234,7 @@ model User {
     notifications       Notification[]
     sipAccount          UserSipAccount?
     completedTreatmentItems TreatmentItem[] @relation("TreatmentItemCompleter")
+    channelAssignments  MessagingChannelAssignment[]
 }
 
 model DentistProfile {
@@ -1219,11 +1220,13 @@ model MessagingChannel {
   defaultCampaignId  String?              @db.Uuid
   defaultCampaign    Campaign?            @relation(fields: [defaultCampaignId], references: [id], onDelete: SetNull)
   autoCreateLead     Boolean              @default(true)
+  accessMode         String               @default("ALL_STAFF") // ALL_STAFF | ASSIGNED_ONLY
   isActive           Boolean              @default(true)
   createdAt          DateTime             @default(now())
   updatedAt          DateTime             @updatedAt
 
   conversations     Conversation[]
+  assignments       MessagingChannelAssignment[]
 
   @@unique([type, externalId])
   @@index([integrationId])
@@ -1231,6 +1234,21 @@ model MessagingChannel {
   @@index([isActive])
   @@index([provider])
   @@index([sessionId])
+  @@index([accessMode])
+}
+
+model MessagingChannelAssignment {
+  id        String           @id @default(uuid()) @db.Uuid
+  channelId String           @db.Uuid
+  channel   MessagingChannel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  userId    String           @db.Uuid
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  canReply  Boolean          @default(true)
+  createdAt DateTime         @default(now())
+
+  @@unique([channelId, userId])
+  @@index([channelId])
+  @@index([userId])
 }
 
 model Contact {
@@ -1321,6 +1339,7 @@ model Message {
   kind           String             @default("TEXT")
   body           String?
   mediaUrl       String?
+  waCategory     String?
   status         MessageStatus      @default(RECEIVED)
   error          String?
   retryCount     Int                @default(0)
@@ -1336,6 +1355,7 @@ model Message {
   @@index([status])
   @@index([sentAt])
   @@index([status, nextRetryAt])
+  @@index([channelType, waCategory, sentAt])
 }
 
 model CallLog {
@@ -1443,6 +1463,8 @@ model ClinicAutomationSettings {
   waTemplateReminder    String?
   waTemplateAppointment String?
   waTemplateTreatmentPlan String?
+  waDefaultApiChannelId String? @db.Uuid
+  waApiCategoriesConfig Json?
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 }

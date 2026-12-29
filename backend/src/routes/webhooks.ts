@@ -651,7 +651,13 @@ async function processWhatsAppQrWebhook(body: any) {
   });
 
   if (!channel) {
-    channel = await ensureQuickWaQrChannel();
+    const qrCount = await prisma.messagingChannel.count({ where: { provider: 'WA_QR_BRIDGE' } });
+    if (qrCount <= 1) {
+      channel = await ensureQuickWaQrChannel();
+    } else {
+      console.warn(`[wa-qr] Eşleşmeyen webhook instanceName yoksayıldı: ${parsed.instanceName}`);
+      return;
+    }
   }
 
   if (parsed.qrCode) {

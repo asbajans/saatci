@@ -313,6 +313,7 @@ router.post(
       .object({
         mode: z.enum(['info', 'reminder']).optional(),
         customMessage: z.string().max(4000).optional(),
+        channelId: z.string().uuid().optional().nullable(),
       })
       .parse(req.body || {});
 
@@ -321,6 +322,7 @@ router.post(
       mode: body.mode || 'info',
       customMessage: body.customMessage,
       sentById: req.user!.id,
+      channelId: body.channelId || null,
     });
     res.json({ success: true, data: result });
   })

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../../lib/api';
+import { ROUTES } from '../../lib/constants';
 import { useAppStore } from '../../store/appStore';
 import {
   Badge,
@@ -375,15 +377,25 @@ const ContextPanel: React.FC<ContextPanelProps> = ({
 
 const MessagingInbox: React.FC = () => {
   const { user } = useAppStore();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  const urlChannelId = searchParams.get('channelId') || '';
 
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [channelFilter, setChannelFilter] = useState('');
-  const [accountFilter, setAccountFilter] = useState('');
+  const [accountFilter, setAccountFilter] = useState(urlChannelId);
   const [unreadOnly, setUnreadOnly] = useState(false);
+
+  useEffect(() => {
+    if (urlChannelId) {
+      setAccountFilter(urlChannelId);
+    }
+  }, [urlChannelId]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [sendError, setSendError] = useState('');
@@ -434,6 +446,7 @@ const MessagingInbox: React.FC = () => {
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrChannelId, setQrChannelId] = useState<string>('');
   const [qrError, setQrError] = useState('');
   const [aiAnalysisResult, setAiAnalysisResult] = useState<any>(null);
   const entitlements = useEntitlements();
@@ -616,27 +629,47 @@ const MessagingInbox: React.FC = () => {
     onError: (error) => alert(apiError(error)),
   });
 
+  const qrChannels = useMemo(
+    () => allChannels.filter((ch) => ch.type === 'WHATSAPP' && ch.provider === 'WA_QR_BRIDGE'),
+    [allChannels]
+  );
+
+  const effectiveQrChannelId = qrChannelId || qrChannels[0]?.id || '';
+
   const qrConnectMutation = useMutation({
     mutationFn: async (forceReset?: boolean) =>
-      (await api.post('/messaging/whatsapp-qr/quick-connect', { forceReset: Boolean(forceReset) })).data.data,
+      effectiveQrChannelId
+        ? (
+            await api.post(`/messaging/channels/${effectiveQrChannelId}/qr/connect`, {
+              forceReset: Boolean(forceReset),
+            })
+          ).data.data
+        : (await api.post('/messaging/whatsapp-qr/quick-connect', { forceReset: Boolean(forceReset) })).data.data,
     onMutate: () => setQrError(''),
     onSuccess: () => {
       setQrError('');
       queryClient.invalidateQueries({ queryKey: ['messaging', 'qr-quick-status'] });
       queryClient.invalidateQueries({ queryKey: ['messaging', 'channels'] });
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'channels-filter'] });
     },
     onError: (error) => setQrError(apiError(error)),
   });
 
   const qrStatusQuery = useQuery({
-    queryKey: ['messaging', 'qr-quick-status'],
-    enabled: qrModalOpen && !qrConnectMutation.isPending,
-    queryFn: async () => (await api.get('/messaging/whatsapp-qr/quick-status')).data.data as any,
+    queryKey: ['messaging', 'qr-quick-status', effectiveQrChannelId],
+    enabled: user?.role === 'ADMIN' && qrModalOpen && !qrConnectMutation.isPending,
+    queryFn: async () =>
+      effectiveQrChannelId
+        ? (await api.get(`/messaging/channels/${effectiveQrChannelId}/qr/status`)).data.data
+        : (await api.get('/messaging/whatsapp-qr/quick-status')).data.data,
     refetchInterval: 4000,
   });
 
   const qrSyncMutation = useMutation({
-    mutationFn: async () => (await api.post('/messaging/whatsapp-qr/quick-sync', { limit: 80 })).data.data,
+    mutationFn: async () =>
+      effectiveQrChannelId
+        ? (await api.post(`/messaging/channels/${effectiveQrChannelId}/qr/sync`, { limit: 80 })).data.data
+        : (await api.post('/messaging/whatsapp-qr/quick-sync', { limit: 80 })).data.data,
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['messaging'] });
       alert(
@@ -647,10 +680,14 @@ const MessagingInbox: React.FC = () => {
   });
 
   const qrDisconnectMutation = useMutation({
-    mutationFn: async () => api.post('/messaging/whatsapp-qr/quick-disconnect'),
+    mutationFn: async () =>
+      effectiveQrChannelId
+        ? api.post(`/messaging/channels/${effectiveQrChannelId}/qr/disconnect`)
+        : api.post('/messaging/whatsapp-qr/quick-disconnect'),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['messaging', 'qr-quick-status'] });
       queryClient.invalidateQueries({ queryKey: ['messaging', 'channels'] });
+      queryClient.invalidateQueries({ queryKey: ['messaging', 'channels-filter'] });
     },
     onError: (error) => alert(apiError(error)),
   });
@@ -959,10 +996,15 @@ const MessagingInbox: React.FC = () => {
         subtitle="WhatsApp, Messenger ve Instagram konuşmalarını tek gelen kutusundan yönetin."
         action={
           <div className="flex flex-wrap gap-2">
-            {entitlements.whatsappQr && (isAdmin || role === 'CALL_CENTER') && (
+            {entitlements.whatsappQr && isAdmin && (
               <Button
                 variant="success"
                 onClick={() => {
+                  setQrChannelId(
+                    accountFilter && qrChannels.some((c) => c.id === accountFilter)
+                      ? accountFilter
+                      : qrChannels[0]?.id || ''
+                  );
                   setQrModalOpen(true);
                   qrConnectMutation.mutate(false);
                 }}
@@ -970,6 +1012,9 @@ const MessagingInbox: React.FC = () => {
                 📱 WhatsApp Bağla (QR)
               </Button>
             )}
+            <Button variant="secondary" onClick={() => navigate(ROUTES.CHANNELS)}>
+              {isAdmin ? '📡 Kanallar & Atamalar' : '📡 Kanallarım'}
+            </Button>
             <Button variant="secondary" onClick={() => queryClient.invalidateQueries({ queryKey: ['messaging'] })}>
               Yenile
             </Button>
@@ -980,7 +1025,7 @@ const MessagingInbox: React.FC = () => {
                   resetChannelForm();
                 }}
               >
-                Kanallar
+                Hızlı Kanal Ayarı
               </Button>
             )}
           </div>
@@ -1016,8 +1061,18 @@ const MessagingInbox: React.FC = () => {
                   <option value="INSTAGRAM">Instagram</option>
                 </Select>
               </div>
-              {allChannels.length > 1 && (
-                <Select value={accountFilter} onChange={(event) => setAccountFilter(event.target.value)}>
+              {allChannels.length > 0 && (
+                <Select
+                  value={accountFilter}
+                  onChange={(event) => {
+                    const nextVal = event.target.value;
+                    setAccountFilter(nextVal);
+                    const nextParams = new URLSearchParams(searchParams);
+                    if (nextVal) nextParams.set('channelId', nextVal);
+                    else nextParams.delete('channelId');
+                    setSearchParams(nextParams, { replace: true });
+                  }}
+                >
                   <option value="">Tüm hesaplar ({allChannels.length})</option>
                   {allChannels
                     .filter((ch) => !channelFilter || ch.type === channelFilter)
@@ -1818,8 +1873,14 @@ const MessagingInbox: React.FC = () => {
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {channel.provider === 'WA_QR_BRIDGE' && (
-                      <Button size="sm" onClick={() => setQrModalOpen(true)}>
+                    {channel.provider === 'WA_QR_BRIDGE' && isAdmin && (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setQrChannelId(channel.id);
+                          setQrModalOpen(true);
+                        }}
+                      >
                         📱 QR Oturumu
                       </Button>
                     )}
@@ -1965,7 +2026,7 @@ const MessagingInbox: React.FC = () => {
                 <Input
                   value={channelForm.name}
                   onChange={(event) => setChannelForm({ ...channelForm, name: event.target.value })}
-                  placeholder="Örn. Saatçi WhatsApp"
+                  placeholder="Örn. Okliva WhatsApp"
                 />
               </Field>
               <Field label={EXTERNAL_ID_LABEL[channelForm.type]}>
@@ -2043,7 +2104,7 @@ const MessagingInbox: React.FC = () => {
                     rows={2}
                     value={channelForm.aiPrompt}
                     onChange={(event) => setChannelForm({ ...channelForm, aiPrompt: event.target.value })}
-                    placeholder="Boş bırakılırsa varsayılan Saatçi Diş Kliniği asistan promptu kullanılır."
+                    placeholder="Boş bırakılırsa varsayılan Okliva Diş Kliniği asistan promptu kullanılır."
                   />
                 </Field>
               )}
@@ -2068,20 +2129,44 @@ const MessagingInbox: React.FC = () => {
         </Modal>
       )}
 
+      {isAdmin && (
       <Modal
         open={qrModalOpen}
         onClose={() => setQrModalOpen(false)}
-        title="WhatsApp QR Bağlantısı"
+        title="WhatsApp QR Bağlantısı (Yönetici)"
         footer={
-          <Button variant="secondary" onClick={() => setQrModalOpen(false)}>
-            Kapat
-          </Button>
+          <div className="flex w-full items-center justify-between gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setQrModalOpen(false);
+                navigate(ROUTES.CHANNELS);
+              }}
+            >
+              Çoklu Hat &amp; Atama Sayfası
+            </Button>
+            <Button variant="secondary" onClick={() => setQrModalOpen(false)}>
+              Kapat
+            </Button>
+          </div>
         }
       >
         {qrStatusQuery.isLoading && !qrConnectMutation.data ? (
           <LoadingText text="WhatsApp bağlantısı hazırlanıyor..." />
         ) : (
           <div className="space-y-4">
+            {qrChannels.length > 1 && (
+              <Field label="QR WhatsApp Hattı Seçin">
+                <Select value={effectiveQrChannelId} onChange={(e) => setQrChannelId(e.target.value)}>
+                  {qrChannels.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.name}
+                      {ch.phoneNumber ? ` (${ch.phoneNumber})` : ''}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge
@@ -2165,6 +2250,7 @@ const MessagingInbox: React.FC = () => {
           </div>
         )}
       </Modal>
+      )}
     </div>
   );
 };
@@ -2197,5 +2283,9 @@ export const MessagingPage: React.FC = () => {
     );
   }
 
-  return <MessagingInbox />;
+  return (
+    <div className="space-y-4">
+      <MessagingInbox />
+    </div>
+  );
 };

@@ -80,9 +80,14 @@ export const Sidebar: React.FC<{ user: any; open?: boolean; onClose?: () => void
     const canShowMessaging = messagingEnabled && (entitlements.messagingApi || entitlements.whatsappQr);
     if (!canShowMessaging) return base;
     const messagingItem: NavItem = { label: 'Mesajlar', path: ROUTES.MESSAGING, icon: '💬' };
+    const channelsItem: NavItem = {
+      label: user.role === 'ADMIN' ? 'Mesajlaşma Kanalları' : 'Kanallarım',
+      path: ROUTES.CHANNELS,
+      icon: '📡',
+    };
     const leadIndex = base.findIndex((item) => item.path === ROUTES.LEADS);
-    if (leadIndex === -1) return [...base, messagingItem];
-    return [...base.slice(0, leadIndex + 1), messagingItem, ...base.slice(leadIndex + 1)];
+    if (leadIndex === -1) return [...base, messagingItem, channelsItem];
+    return [...base.slice(0, leadIndex + 1), messagingItem, channelsItem, ...base.slice(leadIndex + 1)];
   }, [user.role, messagingEnabled, entitlements.pbxIntegration, entitlements.messagingApi, entitlements.whatsappQr]);
 
   const content = (

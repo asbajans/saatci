@@ -1,10 +1,10 @@
-export const APP_NAME = 'Saatçi CRM';
-export const CLINIC_NAME = 'Saatçi Diş Kliniği';
+export const APP_NAME = 'Okliva';
+export const CLINIC_NAME = 'Okliva Diş Kliniği';
 export const STORAGE_KEYS = {
-  token: 'saatci_token',
-  user: 'saatci_user',
-  tutorialDismissed: 'saatci_tutorial_dismissed',
-  seenLeadReminders: 'saatci_seen_lead_reminders',
+  token: 'okliva_token',
+  user: 'okliva_user',
+  tutorialDismissed: 'okliva_tutorial_dismissed',
+  seenLeadReminders: 'okliva_seen_lead_reminders',
 } as const;
 
 export const ROUTES = {
@@ -20,6 +20,7 @@ export const ROUTES = {
   APPOINTMENTS: '/appointments',
   LEADS: '/leads',
   MESSAGING: '/messages',
+  CHANNELS: '/channels',
   TELEPHONY: '/telephony',
   TREATMENT: '/treatment',
   INVOICES: '/invoices',

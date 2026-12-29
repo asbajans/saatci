@@ -1,9 +1,11 @@
+import crypto from 'crypto';
 import { ChannelSessionStatus, MessagingChannel } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { assertFeatureAllowed, getOklivaClientCredentials, recordUsage } from './oklivaLicense';
 
 export type WaQrSessionStatus = {
   channelId: string;
+  channelName: string;
   sessionId: string;
   status: ChannelSessionStatus;
   qrCode: string | null;
@@ -105,6 +107,28 @@ export async function ensureQuickWaQrChannel(): Promise<MessagingChannel> {
   });
 }
 
+export async function createWaQrChannel(params: {
+  name: string;
+  phoneNumber?: string | null;
+  accessMode?: 'ALL_STAFF' | 'ASSIGNED_ONLY';
+}): Promise<MessagingChannel> {
+  const externalId = `wa_qr_${crypto.randomBytes(6).toString('hex')}`;
+  return prisma.messagingChannel.create({
+    data: {
+      type: 'WHATSAPP',
+      provider: 'WA_QR_BRIDGE',
+      name: params.name.trim(),
+      externalId,
+      sessionId: externalId,
+      phoneNumber: params.phoneNumber?.trim() || null,
+      sessionStatus: 'IDLE',
+      accessMode: params.accessMode || 'ASSIGNED_ONLY',
+      autoCreateLead: true,
+      isActive: true,
+    },
+  });
+}
+
 export async function checkBridgeHealth(): Promise<{ online: boolean; error?: string }> {
   try {
     const resp = await oklivaWaRequest<{ bridgeOnline?: boolean }>('GET', 'status', undefined, 6000);
@@ -141,7 +165,16 @@ export async function startOrReconnectWaQrSession(params: {
     qrCode: string | null;
     qrImageUrl: string | null;
     bridgeOnline: boolean;
-  }>('POST', 'connect', { forceReset: Boolean(params.forceReset) }, 25000);
+  }>(
+    'POST',
+    'connect',
+    {
+      forceReset: Boolean(params.forceReset),
+      sessionKey: channel.externalId,
+      label: channel.name,
+    },
+    25000
+  );
 
   const status = mapBridgeState(resp.status);
   const updated = await prisma.messagingChannel.update({
@@ -162,6 +195,7 @@ export async function startOrReconnectWaQrSession(params: {
 
   return {
     channelId: updated.id,
+    channelName: updated.name,
     sessionId: updated.sessionId || resp.sessionId,
     status,
     qrCode: status === 'CONNECTED' ? null : resp.qrCode,
@@ -197,7 +231,7 @@ export async function getWaQrSessionStatus(channelId?: string): Promise<WaQrSess
       qrCode?: string | null;
       qrImageUrl?: string | null;
       bridgeOnline: boolean;
-    }>('GET', 'status', undefined, 8000);
+    }>('GET', `status?sessionKey=${encodeURIComponent(channel.externalId)}`, undefined, 8000);
     let status = mapBridgeState(resp.status);
     let qrCode = resp.qrCode || channel.qrCode;
     let qrImageUrl = resp.qrImageUrl || buildQrImageUrl(qrCode);
@@ -244,7 +278,8 @@ export async function getWaQrSessionStatus(channelId?: string): Promise<WaQrSess
 
     return {
       channelId: channel.id,
-      sessionId: resp.sessionId || channel.sessionId || 'okliva_whatsapp_qr',
+      channelName: channel.name,
+      sessionId: resp.sessionId || channel.sessionId || channel.externalId,
       status,
       qrCode,
       qrImageUrl,
@@ -258,7 +293,8 @@ export async function getWaQrSessionStatus(channelId?: string): Promise<WaQrSess
   } catch {
     return {
       channelId: channel.id,
-      sessionId: channel.sessionId || 'okliva_whatsapp_qr',
+      channelName: channel.name,
+      sessionId: channel.sessionId || channel.externalId,
       status: channel.sessionStatus,
       qrCode: channel.qrCode,
       qrImageUrl: buildQrImageUrl(channel.qrCode),
@@ -272,13 +308,18 @@ export async function getWaQrSessionStatus(channelId?: string): Promise<WaQrSess
   }
 }
 
-export async function disconnectWaQrSession(channelId?: string) {
+export async function disconnectWaQrSession(channelId?: string, deleteInstance = false) {
   const channel = channelId
     ? await prisma.messagingChannel.findUnique({ where: { id: channelId } })
     : await ensureQuickWaQrChannel();
   if (!channel) return;
 
-  await oklivaWaRequest('POST', 'disconnect', {}, 10000).catch(() => {});
+  await oklivaWaRequest(
+    'POST',
+    'disconnect',
+    { sessionKey: channel.externalId, deleteInstance },
+    10000
+  ).catch(() => {});
   await prisma.messagingChannel.update({
     where: { id: channel.id },
     data: {
@@ -300,6 +341,7 @@ export async function sendWaQrText(params: {
   const sent = await oklivaWaRequest<{ externalId: string | null; response: unknown }>('POST', 'send', {
     to: number,
     text: params.text,
+    sessionKey: params.channel.externalId,
   });
 
   await recordUsage({
@@ -482,11 +524,16 @@ export function parseWaQrWebhook(body: any): ParsedWaQrWebhook {
   return result;
 }
 
-export async function fetchRecentBridgeMessages(_channel: MessagingChannel, limit = 80) {
-  const data = await oklivaWaRequest<{ records: any[]; instanceName?: string }>('POST', 'messages', { limit }, 20000);
+export async function fetchRecentBridgeMessages(channel: MessagingChannel, limit = 80) {
+  const data = await oklivaWaRequest<{ records: any[]; instanceName?: string }>(
+    'POST',
+    'messages',
+    { limit, sessionKey: channel.externalId },
+    20000
+  );
   return parseWaQrWebhook({
     event: 'messages.upsert',
-    instance: data.instanceName || 'okliva_whatsapp_qr',
+    instance: data.instanceName || channel.sessionId || channel.externalId,
     data: data.records || [],
   }).messages;
 }

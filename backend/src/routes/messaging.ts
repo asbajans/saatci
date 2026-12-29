@@ -17,12 +17,15 @@ import { diagnoseMessaging, refreshMessagingSubscriptions } from '../lib/messagi
 import { dispatchChannelMessage, flushQueuedMessages } from '../services/channelProviders';
 import {
   checkBridgeHealth,
+  createWaQrChannel,
   disconnectWaQrSession,
   ensureQuickWaQrChannel,
   fetchRecentBridgeMessages,
   getWaQrSessionStatus,
   startOrReconnectWaQrSession,
 } from '../services/whatsappQr';
+import { assertChannelAccess, getAccessibleChannelIds } from '../lib/channelAccess';
+import { getLicenseState } from '../services/oklivaLicense';
 import { analyzeConversationWithAi, cancelPendingAutoReply, generateConversationAiReply } from '../services/aiAgent';
 import { getAutomationSettings } from '../services/metaHubClient';
 
@@ -118,6 +121,7 @@ const channelSchema = z.object({
   integrationId: z.string().uuid().optional().nullable(),
   defaultCampaignId: z.string().uuid().optional().nullable(),
   autoCreateLead: z.boolean().optional(),
+  accessMode: z.enum(['ALL_STAFF', 'ASSIGNED_ONLY']).optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -192,11 +196,35 @@ router.get(
       })
       .parse(req.query);
 
+    const accessibleIds = await getAccessibleChannelIds(req.user!);
+    if (accessibleIds && accessibleIds.length === 0) {
+      const page = params.page ?? 1;
+      const pageSize = params.pageSize ?? 50;
+      return res.json({
+        success: true,
+        data: [],
+        meta: { total: 0, unread: 0, page, pageSize, totalPages: 1 },
+      });
+    }
+
     const where: Prisma.ConversationWhereInput = {};
     if (params.status) where.status = params.status;
     if (params.unread === '1') where.unreadCount = { gt: 0 };
-    if (params.channelId) where.channelId = params.channelId;
-    else if (params.channelType) where.channel = { is: { type: params.channelType } };
+    if (params.channelId) {
+      if (accessibleIds && !accessibleIds.includes(params.channelId)) {
+        const page = params.page ?? 1;
+        const pageSize = params.pageSize ?? 50;
+        return res.json({
+          success: true,
+          data: [],
+          meta: { total: 0, unread: 0, page, pageSize, totalPages: 1 },
+        });
+      }
+      where.channelId = params.channelId;
+    } else {
+      if (accessibleIds) where.channelId = { in: accessibleIds };
+      if (params.channelType) where.channel = { is: { type: params.channelType } };
+    }
 
     if (params.q) {
       const q = params.q;
@@ -254,11 +282,12 @@ router.get(
 
     const conversation = await prisma.conversation.findUnique({
       where: { id: req.params.id },
-      select: { id: true },
+      select: { id: true, channelId: true },
     });
     if (!conversation) {
       return res.status(404).json({ success: false, message: 'Görüşme bulunamadı' });
     }
+    await assertChannelAccess(req.user!, conversation.channelId);
 
     const before = params.before ? new Date(params.before) : null;
     const limit = params.limit ?? 100;
@@ -345,6 +374,7 @@ router.get(
     if (!conversation) {
       return res.status(404).json({ success: false, message: 'Görüşme bulunamadı' });
     }
+    await assertChannelAccess(req.user!, conversation.channel.id);
 
     res.json({
       success: true,
@@ -379,6 +409,14 @@ router.get(
 router.post(
   '/conversations/:id/read',
   asyncHandler(async (req: AuthRequest, res: Response) => {
+    const existing = await prisma.conversation.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, channelId: true },
+    });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Görüşme bulunamadı' });
+    }
+    await assertChannelAccess(req.user!, existing.channelId);
     await prisma.conversation.update({
       where: { id: req.params.id },
       data: { unreadCount: 0 },
@@ -390,6 +428,14 @@ router.post(
 router.patch(
   '/conversations/:id',
   asyncHandler(async (req: AuthRequest, res: Response) => {
+    const existing = await prisma.conversation.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, channelId: true },
+    });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Görüşme bulunamadı' });
+    }
+    await assertChannelAccess(req.user!, existing.channelId);
     const data = z
       .object({
         status: conversationStatusEnum.optional(),
@@ -438,6 +484,7 @@ router.post(
     if (!conversation) {
       return res.status(404).json({ success: false, message: 'Görüşme bulunamadı' });
     }
+    await assertChannelAccess(req.user!, conversation.channelId);
     if (!conversation.channel.isActive) {
       return res.status(400).json({ success: false, message: 'Kanal pasif durumda' });
     }
@@ -733,25 +780,135 @@ router.post(
 
 router.get(
   '/channels',
-  roleGuard('ADMIN'),
-  asyncHandler(async (_req: AuthRequest, res: Response) => {
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const accessibleIds = await getAccessibleChannelIds(req.user!);
+    if (accessibleIds && accessibleIds.length === 0) {
+      return res.json({ success: true, data: [] });
+    }
+
     const channels = await prisma.messagingChannel.findMany({
+      where: accessibleIds ? { id: { in: accessibleIds } } : undefined,
       include: {
         integration: { select: { id: true, name: true, type: true, isActive: true } },
         defaultCampaign: { select: { id: true, name: true } },
+        assignments: {
+          include: { user: { select: { id: true, name: true, email: true, role: true } } },
+          orderBy: { createdAt: 'asc' },
+        },
         _count: { select: { conversations: true } },
       },
       orderBy: [{ isActive: 'desc' }, { createdAt: 'desc' }],
     });
-    res.json({ success: true, data: channels });
+
+    const unreadGroups = await prisma.conversation.groupBy({
+      by: ['channelId'],
+      where: {
+        unreadCount: { gt: 0 },
+        ...(accessibleIds ? { channelId: { in: accessibleIds } } : {}),
+      },
+      _count: { _all: true },
+      _sum: { unreadCount: true },
+    });
+    const unreadMap = new Map(
+      unreadGroups.map((g) => [
+        g.channelId,
+        {
+          unreadConversations: g._count._all,
+          unreadMessages: g._sum.unreadCount || 0,
+        },
+      ])
+    );
+
+    const data = channels.map((ch) => ({
+      ...ch,
+      unreadConversations: unreadMap.get(ch.id)?.unreadConversations || 0,
+      unreadMessages: unreadMap.get(ch.id)?.unreadMessages || 0,
+    }));
+
+    res.json({ success: true, data });
   })
 );
+
+router.put(
+  '/channels/:id/assignments',
+  roleGuard('ADMIN'),
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const body = z
+      .object({
+        userIds: z.array(z.string().uuid()),
+        accessMode: z.enum(['ASSIGNED_ONLY', 'ALL_STAFF']).optional(),
+      })
+      .parse(req.body || {});
+
+    const existing = await prisma.messagingChannel.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Kanal bulunamadı' });
+    }
+
+    const uniqueUserIds = Array.from(new Set(body.userIds));
+    if (uniqueUserIds.length > 0) {
+      const foundCount = await prisma.user.count({ where: { id: { in: uniqueUserIds } } });
+      if (foundCount !== uniqueUserIds.length) {
+        return res.status(400).json({ success: false, message: 'Seçilen personellerden biri bulunamadı' });
+      }
+    }
+
+    const nextAccessMode = body.accessMode ?? 'ASSIGNED_ONLY';
+
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.messagingChannelAssignment.deleteMany({ where: { channelId: existing.id } });
+      if (uniqueUserIds.length > 0) {
+        await tx.messagingChannelAssignment.createMany({
+          data: uniqueUserIds.map((userId) => ({
+            channelId: existing.id,
+            userId,
+            canReply: true,
+          })),
+        });
+      }
+      return tx.messagingChannel.update({
+        where: { id: existing.id },
+        data: { accessMode: nextAccessMode },
+        include: {
+          integration: { select: { id: true, name: true, type: true, isActive: true } },
+          defaultCampaign: { select: { id: true, name: true } },
+          assignments: {
+            include: { user: { select: { id: true, name: true, email: true, role: true } } },
+            orderBy: { createdAt: 'asc' },
+          },
+          _count: { select: { conversations: true } },
+        },
+      });
+    });
+
+    res.json({ success: true, data: updated });
+  })
+);
+
+async function assertWaQrLineQuota() {
+  const lic = await getLicenseState();
+  const limit = lic.quotas.whatsappSessionsLimit;
+  if (limit === null || limit === undefined) return;
+  const existingCount = await prisma.messagingChannel.count({
+    where: { provider: 'WA_QR_BRIDGE' },
+  });
+  if (existingCount >= limit) {
+    const err = new Error(
+      `Okliva Hub lisans limitinize ulaştınız: en fazla ${limit} adet QR WhatsApp hattı ekleyebilirsiniz. Hat sayısını Okliva Hub lisans panelinden güncelleyebilirsiniz.`
+    );
+    (err as Error & { statusCode?: number }).statusCode = 403;
+    throw err;
+  }
+}
 
 router.post(
   '/channels',
   roleGuard('ADMIN'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const data = channelSchema.parse(req.body);
+    if (data.provider === 'WA_QR_BRIDGE') {
+      await assertWaQrLineQuota();
+    }
     const integrationError = await validateChannelIntegration(data.type, data.integrationId);
     if (integrationError) return res.status(400).json({ success: false, message: integrationError });
     const campaignError = await validateCampaign(data.defaultCampaignId);
@@ -771,6 +928,7 @@ router.post(
           integrationId: data.integrationId || null,
           defaultCampaignId: data.defaultCampaignId || null,
           autoCreateLead: data.autoCreateLead ?? true,
+          accessMode: data.accessMode || 'ALL_STAFF',
           isActive: data.isActive ?? true,
         },
       });
@@ -824,6 +982,7 @@ router.patch(
             ? { defaultCampaignId: data.defaultCampaignId }
             : {}),
           ...(data.autoCreateLead !== undefined ? { autoCreateLead: data.autoCreateLead } : {}),
+          ...(data.accessMode !== undefined ? { accessMode: data.accessMode } : {}),
           ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
         },
       });
@@ -844,6 +1003,10 @@ router.delete(
   '/channels/:id',
   roleGuard('ADMIN'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
+    const channel = await prisma.messagingChannel.findUnique({ where: { id: req.params.id } });
+    if (!channel) {
+      return res.status(404).json({ success: false, message: 'Kanal bulunamadı' });
+    }
     const conversationCount = await prisma.conversation.count({
       where: { channelId: req.params.id },
     });
@@ -852,6 +1015,9 @@ router.delete(
         success: false,
         message: 'Konuşmaları olan kanal silinemez. Kanalı pasif duruma getirin.',
       });
+    }
+    if (channel.provider === 'WA_QR_BRIDGE') {
+      await disconnectWaQrSession(channel.id, true).catch(() => {});
     }
     await prisma.messagingChannel.delete({ where: { id: req.params.id } });
     res.json({ success: true, data: { deleted: true } });
@@ -867,9 +1033,65 @@ router.post(
   })
 );
 
-// One-click WhatsApp QR (zero config — managed centrally by Okliva)
+// Multi-QR WhatsApp line creation (ADMIN only)
+router.post(
+  '/whatsapp-qr/lines',
+  roleGuard('ADMIN'),
+  asyncHandler(async (req: AuthRequest, res: Response) => {
+    const body = z
+      .object({
+        name: z.string().trim().min(2).max(120),
+        phoneNumber: z.string().trim().max(40).optional().nullable(),
+        userIds: z.array(z.string().uuid()).optional(),
+        accessMode: z.enum(['ASSIGNED_ONLY', 'ALL_STAFF']).optional(),
+        autoConnect: z.boolean().optional(),
+      })
+      .parse(req.body || {});
+
+    await assertWaQrLineQuota();
+
+    const created = await createWaQrChannel({
+      name: body.name,
+      phoneNumber: body.phoneNumber || null,
+      accessMode: body.accessMode || 'ASSIGNED_ONLY',
+    });
+
+    const uniqueUserIds = Array.from(new Set(body.userIds || []));
+    if (uniqueUserIds.length > 0) {
+      await prisma.messagingChannelAssignment.createMany({
+        data: uniqueUserIds.map((userId) => ({
+          channelId: created.id,
+          userId,
+          canReply: true,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    let session = null;
+    if (body.autoConnect !== false) {
+      session = await startOrReconnectWaQrSession({ channelId: created.id });
+    }
+
+    const fullChannel = await prisma.messagingChannel.findUnique({
+      where: { id: created.id },
+      include: {
+        assignments: {
+          include: { user: { select: { id: true, name: true, email: true, role: true } } },
+          orderBy: { createdAt: 'asc' },
+        },
+        _count: { select: { conversations: true } },
+      },
+    });
+
+    res.status(201).json({ success: true, data: { channel: fullChannel, session } });
+  })
+);
+
+// One-click WhatsApp QR (ADMIN only — strictly separated from WhatsApp Cloud API automation)
 router.get(
   '/whatsapp-qr/quick-status',
+  roleGuard('ADMIN'),
   asyncHandler(async (_req: AuthRequest, res: Response) => {
     const session = await getWaQrSessionStatus();
     res.json({ success: true, data: session });
@@ -878,7 +1100,7 @@ router.get(
 
 router.post(
   '/whatsapp-qr/quick-connect',
-  roleGuard('ADMIN', 'CALL_CENTER'),
+  roleGuard('ADMIN'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const session = await startOrReconnectWaQrSession({ forceReset: Boolean(req.body?.forceReset) });
     res.json({ success: true, data: session });
@@ -896,7 +1118,7 @@ router.post(
 
 router.post(
   '/whatsapp-qr/quick-sync',
-  roleGuard('ADMIN', 'CALL_CENTER'),
+  roleGuard('ADMIN'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const channel = await ensureQuickWaQrChannel();
     const limit = Math.min(150, Math.max(20, Number(req.body?.limit || 80)));
@@ -928,10 +1150,10 @@ router.post(
   })
 );
 
-// WhatsApp QR Bridge session management (Evolution API — lossless session)
+// WhatsApp QR Bridge session management (Evolution API — ADMIN only)
 router.get(
   '/whatsapp-qr/health',
-  roleGuard('ADMIN', 'CALL_CENTER'),
+  roleGuard('ADMIN'),
   asyncHandler(async (_req: AuthRequest, res: Response) => {
     const health = await checkBridgeHealth();
     res.json({ success: true, data: health });
@@ -940,7 +1162,7 @@ router.get(
 
 router.post(
   '/channels/:id/qr/connect',
-  roleGuard('ADMIN', 'CALL_CENTER'),
+  roleGuard('ADMIN'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const forceReset = Boolean(req.body?.forceReset);
     const session = await startOrReconnectWaQrSession({
@@ -953,6 +1175,7 @@ router.post(
 
 router.get(
   '/channels/:id/qr/status',
+  roleGuard('ADMIN'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const session = await getWaQrSessionStatus(req.params.id);
     res.json({ success: true, data: session });
@@ -970,7 +1193,7 @@ router.post(
 
 router.post(
   '/channels/:id/qr/sync',
-  roleGuard('ADMIN', 'CALL_CENTER'),
+  roleGuard('ADMIN'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
     const channel = await prisma.messagingChannel.findUnique({ where: { id: req.params.id } });
     if (!channel) return res.status(404).json({ success: false, message: 'Kanal bulunamadı' });
@@ -1028,6 +1251,12 @@ router.post(
   '/conversations/:id/ai-reply',
   roleGuard('ADMIN', 'CALL_CENTER', 'SALES'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
+    const existing = await prisma.conversation.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, channelId: true },
+    });
+    if (!existing) return res.status(404).json({ success: false, message: 'Görüşme bulunamadı' });
+    await assertChannelAccess(req.user!, existing.channelId);
     const sendNow = Boolean(req.body?.sendNow);
     const result = await generateConversationAiReply({
       conversationId: req.params.id,
@@ -1042,6 +1271,12 @@ router.post(
   '/conversations/:id/ai-analyze',
   roleGuard('ADMIN', 'CALL_CENTER', 'SALES'),
   asyncHandler(async (req: AuthRequest, res: Response) => {
+    const existing = await prisma.conversation.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, channelId: true },
+    });
+    if (!existing) return res.status(404).json({ success: false, message: 'Görüşme bulunamadı' });
+    await assertChannelAccess(req.user!, existing.channelId);
     const analysis = await analyzeConversationWithAi(req.params.id);
     res.json({ success: true, data: analysis });
   })

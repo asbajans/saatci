@@ -1,7 +1,7 @@
 import { MessagingChannel } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { decryptConfig } from '../lib/secrets';
-import { phoneDigits, sendGraphMessage } from '../lib/messaging';
+import { phoneDigits, sendGraphMessage, WhatsAppTemplatePayload } from '../lib/messaging';
 import { sendWaQrText } from './whatsappQr';
 import { metaHubSendMessage } from './metaHubClient';
 
@@ -102,8 +102,9 @@ export async function dispatchChannelMessage(params: {
   channel: MessagingChannel;
   recipientId: string;
   text: string;
+  template?: WhatsAppTemplatePayload;
 }): Promise<ProviderSendResult> {
-  const { channel, recipientId, text } = params;
+  const { channel, recipientId, text, template } = params;
 
   if (channel.provider === 'WA_QR_BRIDGE') {
     if (channel.sessionStatus !== 'CONNECTED') {
@@ -159,7 +160,24 @@ export async function dispatchChannelMessage(params: {
       channel: hubChannel,
       to: recipientId,
       channelExternalId: channel.externalId,
-      text,
+      ...(template?.name
+        ? {
+            template: {
+              name: template.name,
+              language: { code: template.languageCode || 'tr' },
+              ...(template.bodyParams?.length
+                ? {
+                    components: [
+                      {
+                        type: 'body',
+                        parameters: template.bodyParams.map((t) => ({ type: 'text', text: String(t) })),
+                      },
+                    ],
+                  }
+                : {}),
+            },
+          }
+        : { text }),
     });
     return {
       externalId: sent?.externalId || null,
@@ -169,7 +187,7 @@ export async function dispatchChannelMessage(params: {
   }
 
   // Default: Meta Cloud API (WhatsApp Cloud, Messenger, Instagram DM)
-  const sent = await sendGraphMessage({ channel, recipientId, text });
+  const sent = await sendGraphMessage({ channel, recipientId, text, template });
   return {
     externalId: sent.externalId,
     status: 'SENT',

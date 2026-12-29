@@ -85,27 +85,214 @@ function formatMoney(amount: number, currency = 'TRY') {
   return `${Number(amount || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${symbol}`;
 }
 
-export async function findActiveWhatsAppChannel() {
-  const channels = await prisma.messagingChannel.findMany({
-    where: { type: 'WHATSAPP', isActive: true },
-    orderBy: { updatedAt: 'desc' },
-  });
-  if (channels.length === 0) return null;
+export type WaApiCategoryKey = 'UTILITY' | 'AUTHENTICATION' | 'MARKETING';
 
+export type WaApiCategoryConfig = {
+  enabled: boolean;
+  dailyQuota: number;
+  monthlyQuota: number;
+  metaTemplateName: string;
+  metaTemplateLang: string;
+  allowOutside24h: boolean;
+};
+
+export type WaApiCategoriesConfig = Record<WaApiCategoryKey, WaApiCategoryConfig>;
+
+export const WA_API_CATEGORY_LABELS: Record<WaApiCategoryKey, string> = {
+  UTILITY: 'Bilgi Mesajları',
+  AUTHENTICATION: 'OTP / Doğrulama Mesajları',
+  MARKETING: 'Pazarlama Mesajları',
+};
+
+export const DEFAULT_WA_API_CATEGORIES: WaApiCategoriesConfig = {
+  UTILITY: {
+    enabled: true,
+    dailyQuota: 500,
+    monthlyQuota: 10000,
+    metaTemplateName: '',
+    metaTemplateLang: 'tr',
+    allowOutside24h: true,
+  },
+  AUTHENTICATION: {
+    enabled: true,
+    dailyQuota: 200,
+    monthlyQuota: 5000,
+    metaTemplateName: '',
+    metaTemplateLang: 'tr',
+    allowOutside24h: true,
+  },
+  MARKETING: {
+    enabled: false,
+    dailyQuota: 100,
+    monthlyQuota: 2000,
+    metaTemplateName: '',
+    metaTemplateLang: 'tr',
+    allowOutside24h: false,
+  },
+};
+
+function normalizeCategoriesConfig(raw: unknown): WaApiCategoriesConfig {
+  const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const build = (key: WaApiCategoryKey): WaApiCategoryConfig => {
+    const def = DEFAULT_WA_API_CATEGORIES[key];
+    const item = src[key] && typeof src[key] === 'object' ? src[key] : {};
+    return {
+      enabled: typeof item.enabled === 'boolean' ? item.enabled : def.enabled,
+      dailyQuota: Math.max(0, Number.isFinite(Number(item.dailyQuota)) ? Math.floor(Number(item.dailyQuota)) : def.dailyQuota),
+      monthlyQuota: Math.max(0, Number.isFinite(Number(item.monthlyQuota)) ? Math.floor(Number(item.monthlyQuota)) : def.monthlyQuota),
+      metaTemplateName: typeof item.metaTemplateName === 'string' ? item.metaTemplateName.trim() : def.metaTemplateName,
+      metaTemplateLang: typeof item.metaTemplateLang === 'string' && item.metaTemplateLang.trim() ? item.metaTemplateLang.trim() : def.metaTemplateLang,
+      allowOutside24h: typeof item.allowOutside24h === 'boolean' ? item.allowOutside24h : def.allowOutside24h,
+    };
+  };
+  return {
+    UTILITY: build('UTILITY'),
+    AUTHENTICATION: build('AUTHENTICATION'),
+    MARKETING: build('MARKETING'),
+  };
+}
+
+function getIstanbulDayAndMonthStart(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Istanbul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const year = parts.find((p) => p.type === 'year')?.value || String(now.getUTCFullYear());
+  const month = parts.find((p) => p.type === 'month')?.value || String(now.getUTCMonth() + 1).padStart(2, '0');
+  const day = parts.find((p) => p.type === 'day')?.value || String(now.getUTCDate()).padStart(2, '0');
+  // Europe/Istanbul is UTC+03:00 year-round
+  const dayStart = new Date(`${year}-${month}-${day}T00:00:00+03:00`);
+  const monthStart = new Date(`${year}-${month}-01T00:00:00+03:00`);
+  return { dayStart, monthStart };
+}
+
+export async function getWaApiCategoryUsage(): Promise<Record<WaApiCategoryKey, { today: number; month: number }>> {
+  const { dayStart, monthStart } = getIstanbulDayAndMonthStart();
+  const baseWhere = {
+    direction: 'OUTBOUND' as const,
+    channelType: 'WHATSAPP' as const,
+    status: { in: ['SENT' as const, 'DELIVERED' as const, 'READ' as const] },
+    waCategory: { in: ['UTILITY', 'AUTHENTICATION', 'MARKETING'] },
+  };
+  const [todayGroups, monthGroups] = await Promise.all([
+    prisma.message.groupBy({
+      by: ['waCategory'],
+      where: { ...baseWhere, sentAt: { gte: dayStart } },
+      _count: { _all: true },
+    }),
+    prisma.message.groupBy({
+      by: ['waCategory'],
+      where: { ...baseWhere, sentAt: { gte: monthStart } },
+      _count: { _all: true },
+    }),
+  ]);
+  const result: Record<WaApiCategoryKey, { today: number; month: number }> = {
+    UTILITY: { today: 0, month: 0 },
+    AUTHENTICATION: { today: 0, month: 0 },
+    MARKETING: { today: 0, month: 0 },
+  };
+  for (const row of todayGroups) {
+    const k = row.waCategory as WaApiCategoryKey;
+    if (k in result) result[k].today = row._count._all;
+  }
+  for (const row of monthGroups) {
+    const k = row.waCategory as WaApiCategoryKey;
+    if (k in result) result[k].month = row._count._all;
+  }
+  return result;
+}
+
+export async function assertWaApiCategoryQuota(
+  category: WaApiCategoryKey,
+  categories: WaApiCategoriesConfig
+) {
+  const cfg = categories[category];
+  const label = WA_API_CATEGORY_LABELS[category];
+  if (!cfg.enabled) {
+    const err = new Error(`"${label}" WhatsApp API mesaj kategorisi ayarlarda devre dışı bırakılmış.`);
+    (err as Error & { statusCode?: number }).statusCode = 403;
+    throw err;
+  }
+  const usage = (await getWaApiCategoryUsage())[category];
+  if (cfg.dailyQuota > 0 && usage.today >= cfg.dailyQuota) {
+    const err = new Error(`Günlük "${label}" WhatsApp API kotası doldu (${usage.today}/${cfg.dailyQuota}).`);
+    (err as Error & { statusCode?: number }).statusCode = 429;
+    throw err;
+  }
+  if (cfg.monthlyQuota > 0 && usage.month >= cfg.monthlyQuota) {
+    const err = new Error(`Aylık "${label}" WhatsApp API kotası doldu (${usage.month}/${cfg.monthlyQuota}).`);
+    (err as Error & { statusCode?: number }).statusCode = 429;
+    throw err;
+  }
+}
+
+export async function listWhatsAppApiChannels() {
+  return prisma.messagingChannel.findMany({
+    where: {
+      type: 'WHATSAPP',
+      isActive: true,
+      provider: { in: ['META_CLOUD', 'OKLIVA_META_HUB'] },
+    },
+    orderBy: [{ createdAt: 'asc' }],
+  });
+}
+
+// Strictly returns WhatsApp Cloud API channels (META_CLOUD / OKLIVA_META_HUB). NEVER returns WA_QR_BRIDGE.
+export async function findActiveWhatsAppApiChannel(channelId?: string | null) {
+  if (channelId) {
+    const ch = await prisma.messagingChannel.findUnique({ where: { id: channelId } });
+    if (!ch || ch.type !== 'WHATSAPP') {
+      const err = new Error('Seçilen WhatsApp API kanalı bulunamadı.');
+      (err as Error & { statusCode?: number }).statusCode = 404;
+      throw err;
+    }
+    if (ch.provider === 'WA_QR_BRIDGE') {
+      const err = new Error(
+        'Otomatik hatırlatmalar ve sunucu taraflı WhatsApp gönderimleri yalnızca WhatsApp Cloud API üzerinden yapılabilir; QR bağlantısı kullanılamaz.'
+      );
+      (err as Error & { statusCode?: number }).statusCode = 400;
+      throw err;
+    }
+    if (!ch.isActive) {
+      const err = new Error('Seçilen WhatsApp API kanalı pasif durumda.');
+      (err as Error & { statusCode?: number }).statusCode = 400;
+      throw err;
+    }
+    return ch;
+  }
+
+  const [settings, apiChannels] = await Promise.all([
+    prisma.clinicAutomationSettings.findUnique({ where: { key: 'default' } }),
+    listWhatsAppApiChannels(),
+  ]);
+  if (apiChannels.length === 0) return null;
+  if (settings?.waDefaultApiChannelId) {
+    const matched = apiChannels.find((c) => c.id === settings.waDefaultApiChannelId);
+    if (matched) return matched;
+  }
   return (
-    channels.find((c) => c.provider === 'WA_QR_BRIDGE' && c.sessionStatus === 'CONNECTED') ||
-    channels.find((c) => c.provider === 'OKLIVA_META_HUB') ||
-    channels.find((c) => c.provider === 'META_CLOUD') ||
-    channels.find((c) => c.provider === 'WA_QR_BRIDGE') ||
-    channels[0]
+    apiChannels.find((c) => c.provider === 'OKLIVA_META_HUB') ||
+    apiChannels.find((c) => c.provider === 'META_CLOUD') ||
+    apiChannels[0]
   );
 }
 
 export async function getWhatsAppTemplateSettings() {
-  const [row, channel] = await Promise.all([
+  const [row, apiChannels, waApiUsage] = await Promise.all([
     prisma.clinicAutomationSettings.findUnique({ where: { key: 'default' } }),
-    findActiveWhatsAppChannel(),
+    listWhatsAppApiChannels(),
+    getWaApiCategoryUsage(),
   ]);
+
+  const waDefaultApiChannelId =
+    row?.waDefaultApiChannelId && apiChannels.some((c) => c.id === row.waDefaultApiChannelId)
+      ? row.waDefaultApiChannelId
+      : apiChannels[0]?.id || null;
+
+  const defaultChannel = apiChannels.find((c) => c.id === waDefaultApiChannelId) || null;
+  const waApiCategoriesConfig = normalizeCategoriesConfig(row?.waApiCategoriesConfig);
 
   return {
     waReminderEnabled: row?.waReminderEnabled ?? false,
@@ -118,16 +305,27 @@ export async function getWhatsAppTemplateSettings() {
     waTemplateReminder: row?.waTemplateReminder || DEFAULT_WA_TEMPLATES.reminder,
     waTemplateAppointment: row?.waTemplateAppointment || DEFAULT_WA_TEMPLATES.appointment,
     waTemplateTreatmentPlan: row?.waTemplateTreatmentPlan || DEFAULT_WA_TEMPLATES.treatmentPlan,
+    waDefaultApiChannelId,
+    waApiCategoriesConfig,
+    waApiUsage,
     defaults: DEFAULT_WA_TEMPLATES,
-    channel: channel
+    apiChannels: apiChannels.map((c) => ({
+      id: c.id,
+      name: c.name,
+      provider: c.provider,
+      externalId: c.externalId,
+      sessionStatus: c.sessionStatus,
+      phoneNumber: c.phoneNumber,
+      isConnected: c.isActive,
+    })),
+    channel: defaultChannel
       ? {
-          id: channel.id,
-          name: channel.name,
-          provider: channel.provider,
-          sessionStatus: channel.sessionStatus,
-          phoneNumber: channel.phoneNumber,
-          isConnected:
-            channel.provider !== 'WA_QR_BRIDGE' ? channel.isActive : channel.sessionStatus === 'CONNECTED',
+          id: defaultChannel.id,
+          name: defaultChannel.name,
+          provider: defaultChannel.provider,
+          sessionStatus: defaultChannel.sessionStatus,
+          phoneNumber: defaultChannel.phoneNumber,
+          isConnected: defaultChannel.isActive,
         }
       : null,
   };
@@ -144,9 +342,28 @@ export type SaveWhatsAppTemplateSettingsInput = {
   waTemplateReminder?: string | null;
   waTemplateAppointment?: string | null;
   waTemplateTreatmentPlan?: string | null;
+  waDefaultApiChannelId?: string | null;
+  waApiCategoriesConfig?: Partial<Record<WaApiCategoryKey, Partial<WaApiCategoryConfig>>>;
 };
 
 export async function saveWhatsAppTemplateSettings(input: SaveWhatsAppTemplateSettingsInput) {
+  if (input.waDefaultApiChannelId) {
+    await findActiveWhatsAppApiChannel(input.waDefaultApiChannelId);
+  }
+
+  let nextCategories: WaApiCategoriesConfig | undefined;
+  if (input.waApiCategoriesConfig) {
+    const existing = await prisma.clinicAutomationSettings.findUnique({ where: { key: 'default' } });
+    const current = normalizeCategoriesConfig(existing?.waApiCategoriesConfig);
+    const merged: Record<string, any> = { ...current };
+    for (const key of ['UTILITY', 'AUTHENTICATION', 'MARKETING'] as WaApiCategoryKey[]) {
+      if (input.waApiCategoriesConfig[key]) {
+        merged[key] = { ...current[key], ...input.waApiCategoriesConfig[key] };
+      }
+    }
+    nextCategories = normalizeCategoriesConfig(merged);
+  }
+
   await prisma.clinicAutomationSettings.upsert({
     where: { key: 'default' },
     create: {
@@ -161,6 +378,8 @@ export async function saveWhatsAppTemplateSettings(input: SaveWhatsAppTemplateSe
       waTemplateReminder: input.waTemplateReminder?.trim() || null,
       waTemplateAppointment: input.waTemplateAppointment?.trim() || null,
       waTemplateTreatmentPlan: input.waTemplateTreatmentPlan?.trim() || null,
+      waDefaultApiChannelId: input.waDefaultApiChannelId || null,
+      ...(nextCategories ? { waApiCategoriesConfig: nextCategories as unknown as Prisma.InputJsonValue } : {}),
     },
     update: {
       ...(input.waReminderEnabled !== undefined ? { waReminderEnabled: input.waReminderEnabled } : {}),
@@ -181,6 +400,10 @@ export async function saveWhatsAppTemplateSettings(input: SaveWhatsAppTemplateSe
       ...(input.waTemplateTreatmentPlan !== undefined
         ? { waTemplateTreatmentPlan: input.waTemplateTreatmentPlan?.trim() || null }
         : {}),
+      ...(input.waDefaultApiChannelId !== undefined
+        ? { waDefaultApiChannelId: input.waDefaultApiChannelId || null }
+        : {}),
+      ...(nextCategories ? { waApiCategoriesConfig: nextCategories as unknown as Prisma.InputJsonValue } : {}),
     },
   });
 
@@ -194,16 +417,27 @@ export async function sendDirectWhatsAppMessage(params: {
   leadId?: string | null;
   contactName?: string | null;
   sentById?: string | null;
+  channelId?: string | null;
+  category?: WaApiCategoryKey;
 }) {
   const recipientId = formatWhatsAppRecipient(params.phone);
   if (!recipientId) {
     throw new Error('Geçerli bir WhatsApp telefon numarası bulunamadı');
   }
 
-  const channel = await findActiveWhatsAppChannel();
+  const category: WaApiCategoryKey = params.category || 'UTILITY';
+  const channel = await findActiveWhatsAppApiChannel(params.channelId);
   if (!channel) {
-    throw new Error('Aktif WhatsApp kanalı bulunamadı. Entegrasyonlar sayfasından WhatsApp bağlayın.');
+    const err = new Error(
+      'Aktif WhatsApp Cloud API numarası bulunamadı. Otomatik hatırlatmalar ve sunucu gönderimleri için QR bağlantısı kullanılmaz; Entegrasyonlar → WhatsApp API bölümünden numara bağlayın.'
+    );
+    (err as Error & { statusCode?: number }).statusCode = 400;
+    throw err;
   }
+
+  const settingsRow = await prisma.clinicAutomationSettings.findUnique({ where: { key: 'default' } });
+  const categories = normalizeCategoriesConfig(settingsRow?.waApiCategoriesConfig);
+  await assertWaApiCategoryQuota(category, categories);
 
   const cleanText = params.text.trim();
   if (!cleanText) {
@@ -292,6 +526,7 @@ export async function sendDirectWhatsAppMessage(params: {
       direction: 'OUTBOUND',
       channelType: 'WHATSAPP',
       kind: 'TEXT',
+      waCategory: category,
       body: cleanText,
       status: dispatchResult.status,
       error: dispatchResult.note || null,
@@ -316,7 +551,10 @@ export async function sendDirectWhatsAppMessage(params: {
     status: dispatchResult.status,
     note: dispatchResult.note || null,
     recipient: recipientId,
+    channelId: channel.id,
     channelName: channel.name,
+    phoneNumber: channel.phoneNumber,
+    category,
   };
 }
 
@@ -370,6 +608,8 @@ export async function sendAppointmentWhatsApp(params: {
   mode?: 'info' | 'reminder';
   customMessage?: string | null;
   sentById?: string | null;
+  channelId?: string | null;
+  category?: WaApiCategoryKey;
 }) {
   const { appointment, patientName, phone, text } = await buildAppointmentWhatsAppText(
     params.appointmentId,
@@ -385,6 +625,8 @@ export async function sendAppointmentWhatsApp(params: {
     leadId: appointment.leadId,
     contactName: patientName,
     sentById: params.sentById,
+    channelId: params.channelId,
+    category: params.category || 'UTILITY',
   });
 }
 
@@ -475,6 +717,8 @@ export async function sendTreatmentPlanWhatsApp(params: {
   customMessage?: string | null;
   includeOnlyRemaining?: boolean;
   sentById?: string | null;
+  channelId?: string | null;
+  category?: WaApiCategoryKey;
 }) {
   const { plan, patientName, phone, text } = await buildTreatmentPlanWhatsAppText(params.planId, {
     includeOnlyRemaining: params.includeOnlyRemaining,
@@ -488,6 +732,8 @@ export async function sendTreatmentPlanWhatsApp(params: {
     patientId: plan.patientId,
     contactName: patientName,
     sentById: params.sentById,
+    channelId: params.channelId,
+    category: params.category || 'UTILITY',
   });
 }
 
@@ -503,7 +749,8 @@ export async function runWhatsAppReminderTick() {
       return;
     }
 
-    const channel = await findActiveWhatsAppChannel();
+    // Strictly use WhatsApp Cloud API (NEVER QR bridge) for automated server reminders.
+    const channel = await findActiveWhatsAppApiChannel();
     if (!channel) return;
 
     const now = new Date();

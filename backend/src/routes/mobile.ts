@@ -3,6 +3,7 @@ import { asyncHandler } from '../middleware/asyncHandler';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { prisma } from '../lib/prisma';
 import { isMessagingEnabled } from '../lib/messaging';
+import { getAccessibleChannelIds } from '../lib/channelAccess';
 import { getLicenseState } from '../services/oklivaLicense';
 import { asteriskAmi } from '../services/pbxService';
 
@@ -57,6 +58,13 @@ router.get(
     };
 
     const last24h = new Date(Date.now() - 86400000);
+    const accessibleChannelIds = messagingEnabled ? await getAccessibleChannelIds(req.user!) : null;
+    const convAccessWhere =
+      accessibleChannelIds === null
+        ? {}
+        : { channelId: { in: accessibleChannelIds } };
+    const canQueryConversations =
+      messagingEnabled && (accessibleChannelIds === null || accessibleChannelIds.length > 0);
 
     const [
       appointments,
@@ -105,10 +113,13 @@ router.get(
         take: 150,
       }),
       prisma.notification.count({ where: { userId, readAt: null } }),
-      messagingEnabled ? prisma.conversation.count({ where: { unreadCount: { gt: 0 } } }) : Promise.resolve(0),
-      messagingEnabled
+      canQueryConversations
+        ? prisma.conversation.count({ where: { unreadCount: { gt: 0 }, ...convAccessWhere } })
+        : Promise.resolve(0),
+      canQueryConversations
         ? prisma.conversation.findMany({
             where: {
+              ...convAccessWhere,
               OR: [{ needsHumanAttention: true }, { unreadCount: { gt: 0 } }],
             },
             include: {
@@ -142,7 +153,7 @@ router.get(
                 { status: 'CALLBACK', callbackAt: { lte: end } },
               ],
             },
-            orderBy: [{ lastSubmittedAt: 'desc' }, { createdAt: 'desc' }],
+            orderBy: [{ createdAt: 'desc' }],
             take: 5,
           })
         : Promise.resolve([]),
