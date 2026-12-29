@@ -94,9 +94,12 @@ export const ChannelsPage: React.FC = () => {
   });
 
   const staffQuery = useQuery({
-    queryKey: ['users', 'staff'],
+    queryKey: ['users', 'all-assignable'],
     enabled: isAdmin && Boolean(messagingStatus.data),
-    queryFn: async () => (await api.get('/users/staff')).data.data as StaffMember[],
+    queryFn: async () => {
+      const rows = (await api.get('/users')).data.data as StaffMember[];
+      return [...rows].sort((a, b) => a.name.localeCompare(b.name, 'tr'));
+    },
   });
 
   const channels = channelsQuery.data || [];
