@@ -174,7 +174,7 @@ export const Modal: React.FC<{
   extraWide?: boolean;
 }> = ({ open, onClose, title, children, footer, wide, extraWide }) => {
   if (!open) return null;
-  const widthClass = extraWide ? 'max-w-6xl' : wide ? 'max-w-4xl' : 'max-w-lg';
+  const widthClass = extraWide ? 'max-w-7xl' : wide ? 'max-w-4xl' : 'max-w-lg';
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-2 sm:p-4">
       <div className={`w-full ${widthClass} bg-white rounded-xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden my-2 sm:my-6`}>

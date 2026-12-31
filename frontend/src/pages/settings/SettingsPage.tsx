@@ -7,6 +7,12 @@ import { TariffsTab } from './TariffsTab';
 import { BackupsTab } from './BackupsTab';
 import { AuditLogsTab } from './AuditLogsTab';
 import { LicenseTab } from './LicenseTab';
+import {
+  VISUAL_TYPE_META,
+  VISUAL_TYPE_OPTIONS,
+  VisualTreatmentMiniIcon,
+  detectTreatmentVisualType,
+} from '../../lib/dentalVisuals';
 
 type Tab = 'services' | 'commissions' | 'calendar' | 'payments' | 'tariffs' | 'backups' | 'audit' | 'license';
 
@@ -119,13 +125,25 @@ const ServicesTab: React.FC = () => {
     name: '',
     description: '',
   });
-  const [serviceModal, setServiceModal] = useState<{ open: boolean; id?: string; category: string; name: string; description: string; price: string; isActive: boolean }>({
+  const [serviceModal, setServiceModal] = useState<{
+    open: boolean;
+    id?: string;
+    category: string;
+    name: string;
+    description: string;
+    price: string;
+    isActive: boolean;
+    isFavorite: boolean;
+    visualType: string;
+  }>({
     open: false,
     category: '',
     name: '',
     description: '',
     price: '',
     isActive: true,
+    isFavorite: false,
+    visualType: '',
   });
 
     const { data: services } = useQuery({
@@ -161,20 +179,39 @@ const ServicesTab: React.FC = () => {
       description: serviceModal.description.trim() || undefined,
       price: serviceModal.price,
       isActive: serviceModal.isActive,
+      isFavorite: serviceModal.isFavorite,
+      visualType: serviceModal.visualType || null,
     };
     if (serviceModal.id) {
       await api.patch(`/settings/services/${serviceModal.id}`, payload);
     } else {
       await api.post('/settings/services', payload);
     }
-    setServiceModal({ open: false, category: '', name: '', description: '', price: '', isActive: true });
+    setServiceModal({
+      open: false,
+      category: '',
+      name: '',
+      description: '',
+      price: '',
+      isActive: true,
+      isFavorite: false,
+      visualType: '',
+    });
     queryClient.invalidateQueries({ queryKey: ['services'] });
+    queryClient.invalidateQueries({ queryKey: ['catalog-services'] });
+  };
+
+  const toggleServiceFavorite = async (s: any) => {
+    await api.patch(`/settings/services/${s.id}`, { isFavorite: !s.isFavorite });
+    queryClient.invalidateQueries({ queryKey: ['services'] });
+    queryClient.invalidateQueries({ queryKey: ['catalog-services'] });
   };
 
   const deleteService = async (id: string) => {
     if (!confirm('Bu hizmeti ürünü silmek istediğinizden emin misiniz?')) return;
     await api.delete(`/settings/services/${id}`);
     queryClient.invalidateQueries({ queryKey: ['services'] });
+    queryClient.invalidateQueries({ queryKey: ['catalog-services'] });
   };
 
   const categories = [...new Set((services || []).map((s: any) => s.category))];
@@ -187,7 +224,21 @@ const ServicesTab: React.FC = () => {
           <Button size="sm" variant="secondary" onClick={() => setCategoryModal({ open: true, name: '', description: '' })}>
             + Yeni Kategori
           </Button>
-          <Button size="sm" onClick={() => setServiceModal({ open: true, category: '', name: '', description: '', price: '', isActive: true })}>
+          <Button
+            size="sm"
+            onClick={() =>
+              setServiceModal({
+                open: true,
+                category: '',
+                name: '',
+                description: '',
+                price: '',
+                isActive: true,
+                isFavorite: false,
+                visualType: '',
+              })
+            }
+          >
           + Yeni Hizmet / 
           </Button>
         </div>
@@ -208,27 +259,64 @@ const ServicesTab: React.FC = () => {
                   <span className="text-xs text-slate-500">{catServices.length} hizmet</span>
                 </div>
                 <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                  <Table head={['Hizmet / Ürün', 'Açıklama', 'Fiyat', 'Durum', 'İşlemler']}>
-                    {catServices.map((s: any) => (
-                      <tr key={s.id}>
-                        <td className="px-4 py-3 font-medium text-slate-900">{s.name}</td>
-                        <td className="px-4 py-3 text-slate-600">{s.description || '-'}</td>
-                        <td className="px-4 py-3 font-semibold text-slate-900">{money(s.price)}</td>
-                        <td className="px-4 py-3">
-                          <Badge tone={s.isActive ? 'green' : 'slate'}>{s.isActive ? 'Aktif' : 'Pasif'}</Badge>
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex gap-2">
-                            <Button size="sm" variant="secondary" onClick={() => setServiceModal({ open: true, id: s.id, category: s.category, name: s.name, description: s.description || '', price: String(s.price), isActive: s.isActive })}>
-                              Düzenle
-                            </Button>
-                            <Button size="sm" variant="danger" onClick={() => deleteService(s.id)}>
-                              Sil
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                  <Table head={['Favori', 'Şema İkonu', 'Hizmet / Ürün', 'Açıklama', 'Fiyat', 'Durum', 'İşlemler']}>
+                    {catServices.map((s: any) => {
+                      const vType = detectTreatmentVisualType(`${s.category} ${s.name}`, s.visualType || null);
+                      return (
+                        <tr key={s.id}>
+                          <td className="px-4 py-3 text-center w-14">
+                            <button
+                              type="button"
+                              onClick={() => toggleServiceFavorite(s)}
+                              className={`text-lg leading-none ${
+                                s.isFavorite ? 'text-amber-500 hover:text-amber-600' : 'text-slate-300 hover:text-amber-400'
+                              }`}
+                              title={s.isFavorite ? 'Favorilerden çıkar' : 'Favorilere ekle'}
+                            >
+                              {s.isFavorite ? '★' : '☆'}
+                            </button>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                              <VisualTreatmentMiniIcon visualType={vType} size={22} />
+                              <span>{s.visualType ? VISUAL_TYPE_META[vType]?.label : 'Otomatik'}</span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-medium text-slate-900">{s.name}</td>
+                          <td className="px-4 py-3 text-slate-600">{s.description || '-'}</td>
+                          <td className="px-4 py-3 font-semibold text-slate-900">{money(s.price)}</td>
+                          <td className="px-4 py-3">
+                            <Badge tone={s.isActive ? 'green' : 'slate'}>{s.isActive ? 'Aktif' : 'Pasif'}</Badge>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex gap-2">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() =>
+                                  setServiceModal({
+                                    open: true,
+                                    id: s.id,
+                                    category: s.category,
+                                    name: s.name,
+                                    description: s.description || '',
+                                    price: String(s.price),
+                                    isActive: s.isActive,
+                                    isFavorite: Boolean(s.isFavorite),
+                                    visualType: s.visualType || '',
+                                  })
+                                }
+                              >
+                                Düzenle
+                              </Button>
+                              <Button size="sm" variant="danger" onClick={() => deleteService(s.id)}>
+                                Sil
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </Table>
                 </div>
               </div>
@@ -284,11 +372,36 @@ const ServicesTab: React.FC = () => {
 
       <Modal
         open={serviceModal.open}
-        onClose={() => setServiceModal({ open: false, category: '', name: '', description: '', price: '', isActive: true })}
+        onClose={() =>
+          setServiceModal({
+            open: false,
+            category: '',
+            name: '',
+            description: '',
+            price: '',
+            isActive: true,
+            isFavorite: false,
+            visualType: '',
+          })
+        }
         title={serviceModal.id ? 'Hizmet / Ürün Düzenle' : 'Yeni Hizmet / Ürün'}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setServiceModal({ open: false, category: '', name: '', description: '', price: '', isActive: true })}>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                setServiceModal({
+                  open: false,
+                  category: '',
+                  name: '',
+                  description: '',
+                  price: '',
+                  isActive: true,
+                  isFavorite: false,
+                  visualType: '',
+                })
+              }
+            >
               İptal
             </Button>
             <Button onClick={saveService} disabled={!serviceModal.category.trim() || !serviceModal.name.trim() || !serviceModal.price}>
@@ -315,12 +428,37 @@ const ServicesTab: React.FC = () => {
           <Field label="Açıklama">
             <Input value={serviceModal.description} onChange={(e) => setServiceModal({ ...serviceModal, description: e.target.value })} />
           </Field>
+          <Field label="Diş Şeması Görseli">
+            <Select
+              value={serviceModal.visualType}
+              onChange={(e) => setServiceModal({ ...serviceModal, visualType: e.target.value })}
+            >
+              <option value="">Otomatik Algıla (İsme Göre)</option>
+              {VISUAL_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.type} value={opt.type}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
           <Field label="Aktif">
             <Select value={serviceModal.isActive ? 'true' : 'false'} onChange={(e) => setServiceModal({ ...serviceModal, isActive: e.target.value === 'true' })}>
               <option value="true">Aktif</option>
               <option value="false">Pasif</option>
             </Select>
           </Field>
+          <div className="col-span-2 flex items-center gap-2 pt-1">
+            <input
+              id="service-favorite-toggle"
+              type="checkbox"
+              checked={serviceModal.isFavorite}
+              onChange={(e) => setServiceModal({ ...serviceModal, isFavorite: e.target.checked })}
+              className="h-4 w-4 rounded border-slate-300 text-amber-500 focus:ring-amber-400"
+            />
+            <label htmlFor="service-favorite-toggle" className="text-sm font-medium text-slate-700 cursor-pointer">
+              ★ Favori Hizmet (Tedavi planlamada hızlı seçim çubuğunda göster)
+            </label>
+          </div>
         </div>
       </Modal>
     </div>

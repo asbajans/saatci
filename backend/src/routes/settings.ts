@@ -184,6 +184,8 @@ const serviceSchema = z.object({
   vatRate: z.coerce.string().optional(),
   tariffItemId: z.string().uuid().optional().nullable(),
   isActive: z.boolean().optional(),
+  isFavorite: z.boolean().optional(),
+  visualType: z.string().max(40).nullable().optional(),
 });
 
 router.get('/services', asyncHandler(async (_req: Request, res: Response) => {
@@ -233,6 +235,8 @@ router.post('/services', asyncHandler(async (req: AuthRequest, res: Response) =>
       vatRate: data.vatRate ? parseFloat(data.vatRate) : 10,
       tariffItemId: data.tariffItemId || null,
       isActive: data.isActive ?? true,
+      isFavorite: data.isFavorite ?? false,
+      visualType: data.visualType || null,
     },
   });
   res.status(201).json({ success: true, data: service });
@@ -251,6 +255,8 @@ router.patch('/services/:id', asyncHandler(async (req: Request, res: Response) =
       vatRate: data.vatRate ? parseFloat(data.vatRate) : undefined,
       tariffItemId: data.tariffItemId,
       isActive: data.isActive,
+      isFavorite: data.isFavorite,
+      visualType: data.visualType === undefined ? undefined : data.visualType || null,
     },
   });
   res.json({ success: true, data: service });

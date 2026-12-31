@@ -9,7 +9,13 @@ import {
   TreatmentDentalChart,
   buildTreatmentColorSummary,
   getItemColorKey,
+  parseToothNumbers,
 } from '../../components/TreatmentDentalChart';
+import {
+  TreatmentVisualType,
+  VisualTreatmentMiniIcon,
+  detectTreatmentVisualType,
+} from '../../lib/dentalVisuals';
 import {
   PrintableTreatmentPlan,
   TreatmentPlanPrintView,
@@ -48,6 +54,7 @@ type ItemForm = {
   price: string;
   quantity: number;
   vatRate: string;
+  visualType?: string;
 };
 
 const newItem = (): ItemForm => ({
@@ -59,6 +66,7 @@ const newItem = (): ItemForm => ({
   price: '',
   quantity: 1,
   vatRate: '',
+  visualType: '',
 });
 
 const isEmptyItem = (item: ItemForm) =>
@@ -77,6 +85,8 @@ function savedPlanToPrintable(plan: any): PrintableTreatmentPlan {
     discount: item.discount,
     isCompleted: Boolean(item.isCompleted),
     completedAt: item.completedAt || null,
+    visualType: item.service?.visualType || null,
+    service: item.service || null,
   }));
   return {
     id: plan.id,
@@ -104,7 +114,10 @@ export const TreatmentPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<any | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
-  const [printPlan, setPrintPlan] = useState<PrintableTreatmentPlan | null>(null);
+  const [printState, setPrintState] = useState<{
+    plan: PrintableTreatmentPlan;
+    mode: 'presentation' | 'print';
+  } | null>(null);
   const [patientId, setPatientId] = useState('');
   const [doctorId, setDoctorId] = useState('');
   const [tariffId, setTariffId] = useState('');
@@ -244,6 +257,7 @@ export const TreatmentPage: React.FC = () => {
       price: String(item.price ?? ''),
       quantity: item.quantity || 1,
       vatRate: item.vatRate !== null && item.vatRate !== undefined ? String(item.vatRate) : '',
+      visualType: item.service?.visualType || '',
     }));
     setItems(nextItems);
     setCreateOpen(true);
@@ -262,22 +276,44 @@ export const TreatmentPage: React.FC = () => {
       stepOrder: index + 1,
     }));
 
+  const buildItemFromService = (toothNo: string, service: CatalogServiceOption): ItemForm => ({
+    toothNo,
+    serviceId: service.id,
+    tariffItemId: service.tariffItemId || '',
+    code: service.code || '',
+    treatment: `${service.category} - ${service.name}`,
+    price: String(service.price ?? ''),
+    quantity: 1,
+    vatRate: service.vatRate !== null && service.vatRate !== undefined ? String(service.vatRate) : '',
+    visualType: service.visualType || '',
+  });
+
   const handleAddServiceForTooth = (toothNo: string, service: CatalogServiceOption) => {
-    const nextEntry: ItemForm = {
-      toothNo,
-      serviceId: service.id,
-      tariffItemId: service.tariffItemId || '',
-      code: service.code || '',
-      treatment: `${service.category} - ${service.name}`,
-      price: String(service.price ?? ''),
-      quantity: 1,
-      vatRate: service.vatRate !== null && service.vatRate !== undefined ? String(service.vatRate) : '',
-    };
+    const nextEntry = buildItemFromService(toothNo, service);
     setItems((prev) => {
       if (prev.length === 1 && isEmptyItem(prev[0])) {
         return [nextEntry];
       }
       return [...prev, nextEntry];
+    });
+  };
+
+  const handleAddServiceForTeeth = (toothNos: string[], service: CatalogServiceOption) => {
+    if (toothNos.length === 0) return;
+    setItems((prev) => {
+      const base = prev.length === 1 && isEmptyItem(prev[0]) ? [] : prev;
+      const existingKeys = new Set(
+        base.map((i) => `${i.toothNo.trim()}::${i.serviceId || i.treatment.trim().toLowerCase()}`)
+      );
+      const additions: ItemForm[] = [];
+      toothNos.forEach((toothNo) => {
+        const key = `${toothNo}::${service.id}`;
+        if (!existingKeys.has(key)) {
+          additions.push(buildItemFromService(toothNo, service));
+          existingKeys.add(key);
+        }
+      });
+      return additions.length > 0 ? [...base, ...additions] : base;
     });
   };
 
@@ -291,6 +327,7 @@ export const TreatmentPage: React.FC = () => {
       price,
       quantity: 1,
       vatRate: '',
+      visualType: '',
     };
     setItems((prev) => {
       if (prev.length === 1 && isEmptyItem(prev[0])) {
@@ -300,9 +337,62 @@ export const TreatmentPage: React.FC = () => {
     });
   };
 
+  const handleAddCustomForTeeth = (
+    toothNos: string[],
+    treatment: string,
+    price: string,
+    visualType?: TreatmentVisualType
+  ) => {
+    if (toothNos.length === 0) return;
+    setItems((prev) => {
+      const base = prev.length === 1 && isEmptyItem(prev[0]) ? [] : prev;
+      const additions: ItemForm[] = toothNos.map((toothNo) => ({
+        toothNo,
+        serviceId: '',
+        tariffItemId: '',
+        code: '',
+        treatment,
+        price,
+        quantity: 1,
+        vatRate: '',
+        visualType: visualType || '',
+      }));
+      return [...base, ...additions];
+    });
+  };
+
   const handleRemoveItem = (index: number) => {
     setItems((prev) => prev.filter((_, i) => i !== index));
   };
+
+  const handleRemoveItemFromTooth = (index: number, toothNo: string) => {
+    setItems((prev) => {
+      const target = prev[index];
+      if (!target) return prev;
+      const parsed = parseToothNumbers(target.toothNo);
+      if (parsed.length <= 1) {
+        return prev.filter((_, i) => i !== index);
+      }
+      const remaining = parsed.filter((t) => t !== toothNo);
+      const next = [...prev];
+      next[index] = { ...target, toothNo: remaining.join(', ') };
+      return next;
+    });
+  };
+
+  const toggleFavoriteMutation = useMutation({
+    mutationFn: async (service: CatalogServiceOption) =>
+      (
+        await api.patch(`/catalog/services/${service.id}/favorite`, {
+          isFavorite: !service.isFavorite,
+        })
+      ).data.data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['catalog-services'] });
+      queryClient.invalidateQueries({ queryKey: ['services'] });
+    },
+    onError: (err) => alert(apiError(err)),
+  });
 
   const buildCurrentPrintable = (): PrintableTreatmentPlan => {
     const patientObj =
@@ -335,6 +425,7 @@ export const TreatmentPage: React.FC = () => {
         price: item.price,
         quantity: item.quantity,
         vatRate: item.vatRate || null,
+        visualType: item.visualType || null,
       })),
       discount: Number(discount) || 0,
       totalPrice: total,
@@ -392,7 +483,7 @@ export const TreatmentPage: React.FC = () => {
         ? await updateMutation.mutateAsync()
         : await createMutation.mutateAsync();
       if (saved) {
-        setPrintPlan(savedPlanToPrintable(saved));
+        setPrintState({ plan: savedPlanToPrintable(saved), mode: 'print' });
       }
     } catch {
       // onError already displays the error
@@ -563,7 +654,18 @@ export const TreatmentPage: React.FC = () => {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => setPrintPlan(savedPlanToPrintable(plan))}
+                      onClick={() =>
+                        setPrintState({ plan: savedPlanToPrintable(plan), mode: 'presentation' })
+                      }
+                    >
+                      Hasta Sunumu
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        setPrintState({ plan: savedPlanToPrintable(plan), mode: 'print' })
+                      }
                     >
                       Yazdır
                     </Button>
@@ -592,7 +694,18 @@ export const TreatmentPage: React.FC = () => {
             <Button
               variant="secondary"
               disabled={validItems.length === 0}
-              onClick={() => setPrintPlan(buildCurrentPrintable())}
+              onClick={() =>
+                setPrintState({ plan: buildCurrentPrintable(), mode: 'presentation' })
+              }
+            >
+              Hasta Sunumu
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={validItems.length === 0}
+              onClick={() =>
+                setPrintState({ plan: buildCurrentPrintable(), mode: 'print' })
+              }
             >
               Yazdır / Önizle
             </Button>
@@ -661,13 +774,17 @@ export const TreatmentPage: React.FC = () => {
         </div>
 
         {/* Interactive Graphic Dental Chart */}
-        <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
+        <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-3 sm:p-4">
           <TreatmentDentalChart
             items={items}
             services={services}
             onAddServiceForTooth={handleAddServiceForTooth}
+            onAddServiceForTeeth={handleAddServiceForTeeth}
             onAddCustomForTooth={handleAddCustomForTooth}
+            onAddCustomForTeeth={handleAddCustomForTeeth}
             onRemoveItem={handleRemoveItem}
+            onRemoveItemFromTooth={handleRemoveItemFromTooth}
+            onToggleFavorite={(service) => toggleFavoriteMutation.mutate(service)}
           />
         </div>
 
@@ -696,6 +813,7 @@ export const TreatmentPage: React.FC = () => {
             <div className="space-y-2">
               {items.map((item, index) => {
                 const color = editorColorSummary.colorByKey.get(getItemColorKey(item));
+                const vType = detectTreatmentVisualType(item.treatment, item.visualType || null);
                 const rowTotal = (Number(item.price) || 0) * (Math.max(1, item.quantity) || 1);
                 return (
                   <div
@@ -705,10 +823,15 @@ export const TreatmentPage: React.FC = () => {
                   >
                     <div className="col-span-3 sm:col-span-1 flex items-center gap-1.5">
                       <span
-                        className="inline-block h-3 w-3 shrink-0 rounded-full border border-black/10"
-                        style={{ backgroundColor: color?.hex || '#E2E8F0' }}
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-slate-200 bg-slate-50"
                         title={item.treatment || 'Atanmadı'}
-                      />
+                      >
+                        <VisualTreatmentMiniIcon
+                          visualType={vType}
+                          size={18}
+                          accentColor={color?.hex}
+                        />
+                      </span>
                       <Input
                         placeholder="Diş"
                         value={item.toothNo}
@@ -733,6 +856,7 @@ export const TreatmentPage: React.FC = () => {
                             vatRate: service?.vatRate !== undefined ? String(service.vatRate) : item.vatRate,
                             treatment: service ? `${service.category} - ${service.name}` : item.treatment,
                             price: service ? String(service.price) : item.price,
+                            visualType: service?.visualType || '',
                           };
                           setItems(next);
                         }}
@@ -850,7 +974,19 @@ export const TreatmentPage: React.FC = () => {
               >
                 WhatsApp&apos;tan Gönder
               </Button>
-              <Button onClick={() => setPrintPlan(savedPlanToPrintable(detail))}>
+              <Button
+                variant="secondary"
+                onClick={() =>
+                  setPrintState({ plan: savedPlanToPrintable(detail), mode: 'presentation' })
+                }
+              >
+                Hasta Sunumu
+              </Button>
+              <Button
+                onClick={() =>
+                  setPrintState({ plan: savedPlanToPrintable(detail), mode: 'print' })
+                }
+              >
                 Yazdır / PDF
               </Button>
             </>
@@ -947,9 +1083,13 @@ export const TreatmentPage: React.FC = () => {
                       <div className="h-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
                     </div>
                   </div>
-                  <Table head={['Yapıldı', 'Sıra', 'Renk', 'Diş', 'Tedavi', 'Adet', 'Birim Fiyat', 'Toplam']}>
+                  <Table head={['Yapıldı', 'Sıra', 'Görsel', 'Diş', 'Tedavi', 'Adet', 'Birim Fiyat', 'Toplam']}>
                     {filteredItems.map((item: any) => {
                       const color = detailColorSummary.colorByKey.get(getItemColorKey(item));
+                      const vType = detectTreatmentVisualType(
+                        item.treatment,
+                        item.service?.visualType || null
+                      );
                       return (
                         <tr key={item.id} className={item.isCompleted ? 'bg-emerald-50/40' : ''}>
                           <td className="px-4 py-2">
@@ -968,10 +1108,13 @@ export const TreatmentPage: React.FC = () => {
                           </td>
                           <td className="px-4 py-2">{item.stepOrder}</td>
                           <td className="px-4 py-2">
-                            <span
-                              className="inline-block h-3.5 w-3.5 rounded"
-                              style={{ backgroundColor: color?.hex || '#CBD5E1' }}
-                            />
+                            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white">
+                              <VisualTreatmentMiniIcon
+                                visualType={vType}
+                                size={20}
+                                accentColor={color?.hex}
+                              />
+                            </span>
                           </td>
                           <td className="px-4 py-2">{item.toothNo || '-'}</td>
                           <td className={`px-4 py-2 font-medium ${item.isCompleted ? 'line-through text-slate-400' : ''}`}>
@@ -1016,7 +1159,11 @@ export const TreatmentPage: React.FC = () => {
         )}
       </Modal>
 
-      <TreatmentPlanPrintView plan={printPlan} onClose={() => setPrintPlan(null)} />
+      <TreatmentPlanPrintView
+        plan={printState?.plan || null}
+        initialMode={printState?.mode || 'presentation'}
+        onClose={() => setPrintState(null)}
+      />
       <WhatsAppSendModal target={waTarget} onClose={() => setWaTarget(null)} />
     </div>
   );

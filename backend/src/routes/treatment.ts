@@ -75,7 +75,10 @@ const includeRelations = {
   tariff: { select: { id: true, name: true, year: true } },
   campaign: { select: { id: true, name: true, channel: true } },
   items: {
-    include: { completedBy: { select: { id: true, name: true, role: true } } },
+    include: {
+      completedBy: { select: { id: true, name: true, role: true } },
+      service: { select: { id: true, name: true, category: true, visualType: true, isFavorite: true } },
+    },
     orderBy: { stepOrder: 'asc' as const },
   },
   invoices: true,

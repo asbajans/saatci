@@ -695,6 +695,8 @@ model Service {
     tariffItemId String? @unique @db.Uuid
     tariffItem  TariffItem? @relation(fields: [tariffItemId], references: [id], onDelete: SetNull)
     isActive     Boolean  @default(true)
+    isFavorite   Boolean  @default(false)
+    visualType   String?
     createdAt    DateTime @default(now())
     updatedAt    DateTime @updatedAt
 
@@ -705,6 +707,7 @@ model Service {
     @@unique([category, name])
     @@index([category])
     @@index([code])
+    @@index([isFavorite])
 }
 
 model TreatmentPlan {
